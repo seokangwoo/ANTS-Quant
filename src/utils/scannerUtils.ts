@@ -235,6 +235,11 @@ export function filterMarketCandidates<T extends FilterableMarketItem>(
   });
 }
 
+export const DEFAULT_SCAN_CHUNK_SIZE = 8;
+export const BATCH_INTER_CHUNK_DELAY_MS = 150;
+export const BATCH_RETRY_DELAY_MS = 500;
+export const BATCH_MAX_RETRIES = 2;
+
 export function chunkItems<T>(items: T[], chunkSize: number): T[][] {
   const size = Math.max(1, Math.floor(chunkSize));
   const chunks: T[][] = [];
@@ -243,4 +248,98 @@ export function chunkItems<T>(items: T[], chunkSize: number): T[][] {
   }
   return chunks;
 }
+
+export function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
+export async function fetchWithRetry(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  options: {
+    maxRetries?: number;
+    retryDelayMs?: number;
+    retryStatuses?: number[];
+    fetchImpl?: typeof fetch;
+  } = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, options.maxRetries ?? BATCH_MAX_RETRIES);
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? BATCH_RETRY_DELAY_MS);
+  const retryStatuses = options.retryStatuses ?? [503];
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const signal = init.signal ?? undefined;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    try {
+      const resp = await fetchImpl(input, init);
+      if (retryStatuses.includes(resp.status) && attempt < maxRetries) {
+        await waitWithAbort(retryDelayMs, signal);
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      if (attempt < maxRetries) {
+        await waitWithAbort(retryDelayMs, signal);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw new Error('Retry loop exhausted');
+}
+
+export async function runChunksWithConcurrency<T, R>(
+  chunks: T[][],
+  worker: (chunk: T[], index: number) => Promise<R>,
+  options: {
+    concurrency?: number;
+    delayBetweenChunksMs?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<R[]> {
+  if (chunks.length === 0) return [];
+  const concurrency = Math.max(1, Math.min(2, options.concurrency ?? 1));
+  const delayMs = Math.max(0, options.delayBetweenChunksMs ?? BATCH_INTER_CHUNK_DELAY_MS);
+  const signal = options.signal;
+
+  const results: R[] = new Array(chunks.length);
+  let nextIdx = 0;
+
+  const runners = Array.from({length: Math.min(concurrency, chunks.length)}, async () => {
+    while (true) {
+      if (signal?.aborted) break;
+      const currentIdx = nextIdx++;
+      if (currentIdx >= chunks.length) break;
+      results[currentIdx] = await worker(chunks[currentIdx], currentIdx);
+      if (delayMs > 0 && currentIdx < chunks.length - 1 && !signal?.aborted) {
+        await waitWithAbort(delayMs, signal);
+      }
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
+}
+
 

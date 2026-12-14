@@ -17,10 +17,16 @@ import {
 } from './valuationBandEngine';
 import {getDefaultSortDirection, sortSegments} from './segmentSort';
 import {
+  BATCH_INTER_CHUNK_DELAY_MS,
+  BATCH_MAX_RETRIES,
+  BATCH_RETRY_DELAY_MS,
   chunkItems,
   computeRegOverlayPercentile,
+  DEFAULT_SCAN_CHUNK_SIZE,
+  fetchWithRetry,
   filterMarketCandidates,
   getDefaultScannerSortAsc,
+  runChunksWithConcurrency,
   sortCandidateRows,
   sortScannedRows,
   type FilterableMarketItem,
@@ -946,4 +952,131 @@ test('Cloudflare Worker entrypoint routes /api/* to marketApi and static paths t
   );
   assert.equal(noAssets.status, 404);
 });
+
+test('Batch scanner constants, 503 retry logic, and bounded chunk concurrency work cleanly', async () => {
+  assert.ok(DEFAULT_SCAN_CHUNK_SIZE <= 10 && DEFAULT_SCAN_CHUNK_SIZE >= 1);
+  assert.equal(BATCH_INTER_CHUNK_DELAY_MS, 150);
+  assert.equal(BATCH_RETRY_DELAY_MS, 500);
+  assert.equal(BATCH_MAX_RETRIES, 2);
+
+  // 503 retry up to 2 times -> succeeds on 3rd attempt
+  let calls = 0;
+  const okAfterRetries = await fetchWithRetry(
+    'https://example.com/api/batch-ohlcv',
+    {method: 'POST'},
+    {
+      maxRetries: 2,
+      retryDelayMs: 5,
+      fetchImpl: async () => {
+        calls++;
+        if (calls < 3) return new Response('busy', {status: 503});
+        return new Response(JSON.stringify({ok: true}), {status: 200});
+      },
+    },
+  );
+  assert.equal(calls, 3);
+  assert.equal(okAfterRetries.status, 200);
+
+  // Stops after maxRetries when 503 persists
+  let failCalls = 0;
+  const still503 = await fetchWithRetry(
+    'https://example.com/api/batch-ohlcv',
+    {method: 'POST'},
+    {
+      maxRetries: 2,
+      retryDelayMs: 5,
+      fetchImpl: async () => {
+        failCalls++;
+        return new Response('busy', {status: 503});
+      },
+    },
+  );
+  assert.equal(failCalls, 3);
+  assert.equal(still503.status, 503);
+
+  // Sequential chunk execution (concurrency: 1) never overlaps
+  let active = 0;
+  let maxActive = 0;
+  const order: number[] = [];
+  await runChunksWithConcurrency(
+    [['A'], ['B'], ['C']],
+    async (_chunk, idx) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 5));
+      order.push(idx);
+      active--;
+      return idx;
+    },
+    {concurrency: 1, delayBetweenChunksMs: 5},
+  );
+  assert.equal(maxActive, 1);
+  assert.deepEqual(order, [0, 1, 2]);
+});
+
+test('subrequestSafe caps batch symbols at 15, restricts redundant fetches, and hits Cloudflare Cache API', async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as {caches?: unknown}).caches;
+  const edgeStore = new Map<string, Response>();
+  let externalFetches = 0;
+
+  (globalThis as {caches?: unknown}).caches = {
+    default: {
+      match: async (req: Request | string) => {
+        const key = typeof req === 'string' ? req : req.url;
+        const hit = edgeStore.get(key);
+        return hit ? hit.clone() : undefined;
+      },
+      put: async (req: Request | string, res: Response) => {
+        const key = typeof req === 'string' ? req : req.url;
+        edgeStore.set(key, res.clone());
+      },
+    },
+  };
+
+  globalThis.fetch = (async () => {
+    externalFetches++;
+    return new Response(
+      JSON.stringify([
+        {localDate: '20261211', openPrice: 100, highPrice: 105, lowPrice: 99, closePrice: 102, accumulatedTradingVolume: 1000},
+        {localDate: '20261212', openPrice: 102, highPrice: 108, lowPrice: 101, closePrice: 106, accumulatedTradingVolume: 1200},
+      ]),
+      {status: 200, headers: {'Content-Type': 'application/json'}},
+    );
+  }) as typeof fetch;
+
+  try {
+    // 20 unique 6-digit symbols -> capped to 15 under subrequestSafe: true
+    const symbols20 = Array.from({length: 20}, (_, i) => `99${String(i).padStart(4, '0')}`);
+    const batchResp = await handleApiRequest(
+      new Request('https://quant.antsinvest.workers.dev/api/batch-ohlcv', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({symbols: symbols20, range: '1mo', interval: '1d'}),
+      }),
+      {subrequestSafe: true},
+    );
+    assert.equal(batchResp.status, 200);
+    const body = (await batchResp.json()) as {count: number};
+    assert.equal(body.count, 15);
+    assert.equal(externalFetches, 15);
+
+    // Individual OHLCV cached in caches.default -> second call makes 0 external fetches
+    const singleResp = await handleApiRequest(
+      new Request('https://quant.antsinvest.workers.dev/api/ohlcv?symbol=990000&range=1mo&interval=1d'),
+      {subrequestSafe: true},
+    );
+    assert.equal(singleResp.status, 200);
+    // 1 fetch max for stock name metadata only (0 OHLCV fetches because OHLCV hit caches.default)
+    assert.ok(externalFetches <= 16);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origCaches === undefined) {
+      delete (globalThis as {caches?: unknown}).caches;
+    } else {
+      (globalThis as {caches?: unknown}).caches = origCaches;
+    }
+  }
+});
+
 

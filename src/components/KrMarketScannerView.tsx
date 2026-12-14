@@ -8,10 +8,16 @@ import {
 } from '../utils/regressionEngine';
 import {runSlopeBacktest, type BacktestConfig} from '../utils/backtestEngine';
 import {
+  BATCH_INTER_CHUNK_DELAY_MS,
+  BATCH_MAX_RETRIES,
+  BATCH_RETRY_DELAY_MS,
   chunkItems,
   computeRegOverlayPercentile,
+  DEFAULT_SCAN_CHUNK_SIZE,
+  fetchWithRetry,
   filterMarketCandidates,
   getDefaultScannerSortAsc,
+  runChunksWithConcurrency,
   sortCandidateRows,
   sortScannedRows,
   type MarketAssetTypeFilter,
@@ -115,7 +121,7 @@ interface KrMarketScannerViewProps {
 
 type SignalFilter = 'ALL' | 'LONG' | 'SHORT' | 'ALPHA' | 'UNDERVALUED' | 'REG_LOW';
 
-const SCAN_CHUNK_SIZE = 8;
+const SCAN_CHUNK_SIZE = DEFAULT_SCAN_CHUNK_SIZE;
 
 const SCAN_SORT_OPTIONS: ReadonlyArray<{
   key: ScannerSortField;
@@ -393,91 +399,115 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
     let completed = 0;
 
     try {
-      for (const chunk of chunks) {
-        if (controller.signal.aborted) break;
+      await runChunksWithConcurrency(
+        chunks,
+        async (chunk) => {
+          if (controller.signal.aborted) return;
 
-        const allSymbols = chunk.map((t) => t.symbol);
-        const stockSymbols = chunk
-          .filter((t) => t.stockEndType !== 'etf')
-          .map((t) => t.symbol);
+          const allSymbols = chunk.map((t) => t.symbol);
+          const stockSymbols = chunk
+            .filter((t) => t.stockEndType !== 'etf')
+            .map((t) => t.symbol);
 
-        const valuationEndpoint =
-          scanRegion === 'US' ? '/api/batch-us-valuation' : '/api/batch-kr-valuation';
+          const valuationEndpoint =
+            scanRegion === 'US' ? '/api/batch-us-valuation' : '/api/batch-kr-valuation';
 
-        const [ohlcvResp, valResp] = await Promise.all([
-          fetch('/api/batch-ohlcv', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({symbols: allSymbols, range, interval}),
-            signal: controller.signal,
-          }),
-          stockSymbols.length > 0
-            ? fetch(valuationEndpoint, {
+          const retryOpts = {
+            maxRetries: BATCH_MAX_RETRIES,
+            retryDelayMs: BATCH_RETRY_DELAY_MS,
+            retryStatuses: [503],
+          };
+
+          const ohlcvResp = await fetchWithRetry(
+            '/api/batch-ohlcv',
+            {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({symbols: allSymbols, range, interval}),
+              signal: controller.signal,
+            },
+            retryOpts,
+          );
+
+          if (!ohlcvResp.ok) throw new Error('일괄 스캔 오류');
+          const payload = (await ohlcvResp.json()) as {
+            results: Record<string, OHLCVBar[]>;
+          };
+
+          let valMap: Record<string, ValuationPercentileItem> = {};
+          if (stockSymbols.length > 0 && !controller.signal.aborted) {
+            const valResp = await fetchWithRetry(
+              valuationEndpoint,
+              {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({symbols: stockSymbols}),
                 signal: controller.signal,
-              }).catch(() => null)
-            : Promise.resolve(null),
-        ]);
+              },
+              retryOpts,
+            ).catch(() => null);
 
-        if (!ohlcvResp.ok) throw new Error('일괄 스캔 오류');
-        const payload = (await ohlcvResp.json()) as {
-          results: Record<string, OHLCVBar[]>;
-        };
-        const valPayload =
-          valResp && valResp.ok
-            ? ((await valResp.json()) as {results?: Record<string, ValuationPercentileItem>})
-            : null;
-        const valMap = valPayload?.results ?? {};
+            if (valResp && valResp.ok) {
+              const valPayload = (await valResp.json()) as {
+                results?: Record<string, ValuationPercentileItem>;
+              };
+              valMap = valPayload?.results ?? {};
+            }
+          }
 
-        const chunkRows: ScannedRow[] = [];
-        for (const stock of chunk) {
-          const bars = payload.results[stock.symbol];
-          if (!bars || bars.length < 30) continue;
-          const reg = computeDynamicRegression(bars, regConfig);
-          const bt = runSlopeBacktest(bars, reg.segments, btConfig, interval);
-          const lastIdx = bars.length - 1;
-          const lastBar = bars[lastIdx];
-          const lastMetric = reg.barMetrics[lastIdx];
-          const activeSeg = reg.segments[reg.segments.length - 1];
-          if (activeSeg) evalSegmentAt(activeSeg, lastIdx);
+          const chunkRows: ScannedRow[] = [];
+          for (const stock of chunk) {
+            const bars = payload.results[stock.symbol];
+            if (!bars || bars.length < 30) continue;
+            const reg = computeDynamicRegression(bars, regConfig);
+            const bt = runSlopeBacktest(bars, reg.segments, btConfig, interval);
+            const lastIdx = bars.length - 1;
+            const lastBar = bars[lastIdx];
+            const lastMetric = reg.barMetrics[lastIdx];
+            const activeSeg = reg.segments[reg.segments.length - 1];
+            if (activeSeg) evalSegmentAt(activeSeg, lastIdx);
 
-          const activeSlopePct =
-            activeSeg && lastBar.close > 0 ? (activeSeg.slope / lastBar.close) * 100 : 0;
+            const activeSlopePct =
+              activeSeg && lastBar.close > 0 ? (activeSeg.slope / lastBar.close) * 100 : 0;
 
-          const regOverlay = computeRegOverlayPercentile(bars, reg.segments);
-          const val = stock.stockEndType === 'etf' ? undefined : valMap[stock.symbol];
+            const regOverlay = computeRegOverlayPercentile(bars, reg.segments);
+            const val = stock.stockEndType === 'etf' ? undefined : valMap[stock.symbol];
 
-          chunkRows.push({
-            ...stock,
-            rvol: lastMetric?.rvol ?? 1,
-            atrPct: (lastMetric?.atrPct ?? 0) * 100,
-            activeSlopePct,
-            activeRSquared: activeSeg?.rSquared ?? 0,
-            position: bt.summary.currentPosition,
-            totalReturnPct: bt.summary.totalReturnPct,
-            alphaPct: bt.summary.alphaPct,
-            winRatePct: bt.summary.winRatePct,
-            mddPct: bt.summary.mddPct,
-            segmentsCount: reg.segments.length,
-            perPct: val?.perPct ?? null,
-            perMult: val?.perMult ?? null,
-            pbrPct: val?.pbrPct ?? null,
-            pbrMult: val?.pbrMult ?? null,
-            annualCount: val?.annualCount ?? 0,
-            annualSpan: val?.annualSpan ?? '',
-            regOverlayPct: regOverlay.regOverlayPct,
-            bandPosPct: regOverlay.bandPosPct,
-          });
-        }
+            chunkRows.push({
+              ...stock,
+              rvol: lastMetric?.rvol ?? 1,
+              atrPct: (lastMetric?.atrPct ?? 0) * 100,
+              activeSlopePct,
+              activeRSquared: activeSeg?.rSquared ?? 0,
+              position: bt.summary.currentPosition,
+              totalReturnPct: bt.summary.totalReturnPct,
+              alphaPct: bt.summary.alphaPct,
+              winRatePct: bt.summary.winRatePct,
+              mddPct: bt.summary.mddPct,
+              segmentsCount: reg.segments.length,
+              perPct: val?.perPct ?? null,
+              perMult: val?.perMult ?? null,
+              pbrPct: val?.pbrPct ?? null,
+              pbrMult: val?.pbrMult ?? null,
+              annualCount: val?.annualCount ?? 0,
+              annualSpan: val?.annualSpan ?? '',
+              regOverlayPct: regOverlay.regOverlayPct,
+              bandPosPct: regOverlay.bandPosPct,
+            });
+          }
 
-        completed += chunk.length;
-        setScanProgress({done: completed, total: targets.length});
-        if (chunkRows.length > 0) {
-          setScannedRows((prev) => [...prev, ...chunkRows]);
-        }
-      }
+          completed += chunk.length;
+          setScanProgress({done: completed, total: targets.length});
+          if (chunkRows.length > 0) {
+            setScannedRows((prev) => [...prev, ...chunkRows]);
+          }
+        },
+        {
+          concurrency: 1,
+          delayBetweenChunksMs: BATCH_INTER_CHUNK_DELAY_MS,
+          signal: controller.signal,
+        },
+      );
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setErrorMsg('일괄 OHLCV 조회 및 백테스트 스캔 중 오류가 발생했습니다.');

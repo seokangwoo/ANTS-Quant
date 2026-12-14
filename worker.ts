@@ -59,7 +59,10 @@ export default {
         }
       }
 
-      const response = await handleApiRequest(request, {subrequestSafe: true});
+      const response = await handleApiRequest(request, {
+        subrequestSafe: true,
+        waitUntil: (promise) => ctx.waitUntil(promise),
+      });
 
       if (edgeCache && response.status === 200) {
         try {

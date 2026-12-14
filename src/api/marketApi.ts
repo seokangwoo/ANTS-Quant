@@ -119,9 +119,71 @@ export interface KrValuationPercentileItem {
   annualSpan: string;
 }
 
+function getEdgeCache(): Cache | null {
+  try {
+    if (typeof caches === 'undefined') return null;
+    const cfCaches = caches as CacheStorage & {default?: Cache};
+    return cfCaches.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function getCachedOrEdge<T>(key: string, useEdgeCache: boolean): Promise<T | null> {
+  const mem = getCached<T>(key);
+  if (mem !== null) return mem;
+  if (!useEdgeCache) return null;
+  const edgeCache = getEdgeCache();
+  if (!edgeCache) return null;
+  try {
+    const cacheUrl = `https://quant-cache.internal/v1/${encodeURIComponent(key)}`;
+    const hit = await edgeCache.match(new Request(cacheUrl));
+    if (!hit || !hit.ok) return null;
+    const parsed = (await hit.json()) as T;
+    setCached(key, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function setCachedAndEdge<T>(
+  key: string,
+  data: T,
+  options?: {
+    useEdgeCache?: boolean;
+    ttlSeconds?: number;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  },
+): void {
+  setCached(key, data);
+  if (!options?.useEdgeCache) return;
+  const edgeCache = getEdgeCache();
+  if (!edgeCache) return;
+  try {
+    const ttl = options.ttlSeconds ?? 1800;
+    const cacheUrl = `https://quant-cache.internal/v1/${encodeURIComponent(key)}`;
+    const cacheResp = new Response(JSON.stringify(data), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': `public, max-age=${ttl}`,
+      },
+    });
+    const putPromise = edgeCache.put(new Request(cacheUrl), cacheResp).catch(() => {});
+    if (options.waitUntil) {
+      options.waitUntil(putPromise);
+    }
+  } catch {
+    // ignore edge cache write errors
+  }
+}
+
 export interface ApiRuntimeOptions {
   /** Enable conservative subrequest chunking for Cloudflare Workers Free tier (50 subrequests limit) */
   subrequestSafe?: boolean;
+  /** Optional Cloudflare Worker / Pages waitUntil hook for asynchronous Cache API writes */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export function jsonResponse(
@@ -340,10 +402,18 @@ async function fetchSiseJsonFallback(
   }
 }
 
+interface OhlcvFetchOptions {
+  subrequestSafe?: boolean;
+  skipSupplement?: boolean;
+  useEdgeCache?: boolean;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
 async function fetchNaverOHLCV(
   rawSymbol: string,
   range: string,
   interval: string,
+  opts: OhlcvFetchOptions = {},
 ): Promise<{
   symbol: string;
   displayCode: string;
@@ -356,7 +426,10 @@ async function fetchNaverOHLCV(
 } | null> {
   const norm = normalizeSymbolInput(rawSymbol);
   const cacheKey = `ohlcv:${norm.queryId}|${range}|${interval}`;
-  const cached = getCached<{
+  const useEdgeCache = Boolean(opts.useEdgeCache);
+  const subrequestSafe = Boolean(opts.subrequestSafe);
+  const skipSupplement = Boolean(opts.skipSupplement);
+  const cached = await getCachedOrEdge<{
     symbol: string;
     displayCode: string;
     name: string;
@@ -365,7 +438,7 @@ async function fetchNaverOHLCV(
     range: string;
     interval: string;
     bars: NormalizedOHLCVBar[];
-  }>(cacheKey);
+  }>(cacheKey, useEdgeCache);
   if (cached) return cached;
 
   const {start, end} = computeDateWindow(range, interval);
@@ -385,17 +458,24 @@ async function fetchNaverOHLCV(
     ? [norm.queryId]
     : norm.queryId.includes('.')
       ? [norm.queryId]
-      : [
-          norm.queryId,
-          `${norm.queryId}.O`,
-          `${norm.queryId}.N`,
-          `${norm.queryId}.A`,
-          ...(/^[A-Z]{2,5}[A-C]$/.test(norm.queryId)
-            ? [`${norm.queryId.slice(0, -1)}${norm.queryId.slice(-1).toLowerCase()}`]
-            : []),
-        ];
+      : subrequestSafe
+        ? [norm.queryId, `${norm.queryId}.O`]
+        : [
+            norm.queryId,
+            `${norm.queryId}.O`,
+            `${norm.queryId}.N`,
+            `${norm.queryId}.A`,
+            ...(/^[A-Z]{2,5}[A-C]$/.test(norm.queryId)
+              ? [`${norm.queryId.slice(0, -1)}${norm.queryId.slice(-1).toLowerCase()}`]
+              : []),
+          ];
+
+  let fetchCount = 0;
+  const maxFetches = subrequestSafe ? 2 : 10;
 
   for (const candId of candidateIds) {
+    if (fetchCount >= maxFetches) break;
+    fetchCount++;
     const url = `https://api.stock.naver.com/chart/${marketKind}/${entityKind}/${encodeURIComponent(candId)}/${tfPath}?startDateTime=${start}&endDateTime=${end}`;
     try {
       const resp = await fetch(url, {
@@ -447,12 +527,14 @@ async function fetchNaverOHLCV(
       }
 
       if (
+        !subrequestSafe &&
         norm.isDomestic &&
         !norm.isIndex &&
         interval !== '60m' &&
         (range === '5y' || range === '10y' || range === 'max') &&
         bars.length < 300
       ) {
+        fetchCount++;
         const siseBars = await fetchSiseJsonFallback(
           candId,
           start.slice(0, 8),
@@ -470,12 +552,15 @@ async function fetchNaverOHLCV(
 
       // For foreign stocks on 'max' range, Naver stops around 2010; prepend earlier split-adjusted bars from Yahoo Finance
       if (
+        !skipSupplement &&
+        fetchCount < maxFetches &&
         !norm.isDomestic &&
         !norm.isIndex &&
         interval !== '60m' &&
         range === 'max' &&
         bars.length > 0
       ) {
+        fetchCount++;
         try {
           const earliestNaverTime = bars[0].time;
           const yfTicker = toYahooTicker(candId);
@@ -586,14 +671,18 @@ async function fetchNaverOHLCV(
         interval,
         bars: deduped,
       };
-      setCached(cacheKey, result);
+      setCachedAndEdge(cacheKey, result, {
+        useEdgeCache,
+        ttlSeconds: range === 'max' ? 1800 : 600,
+        waitUntil: opts.waitUntil,
+      });
       return result;
     } catch {
       continue;
     }
   }
 
-  if (norm.isDomestic && !norm.isIndex && interval !== '60m') {
+  if (!subrequestSafe && norm.isDomestic && !norm.isIndex && interval !== '60m') {
     const siseBars = await fetchSiseJsonFallback(
       norm.queryId,
       start.slice(0, 8),
@@ -611,7 +700,11 @@ async function fetchNaverOHLCV(
         interval,
         bars: siseBars,
       };
-      setCached(cacheKey, result);
+      setCachedAndEdge(cacheKey, result, {
+        useEdgeCache,
+        ttlSeconds: range === 'max' ? 1800 : 600,
+        waitUntil: opts.waitUntil,
+      });
       return result;
     }
   }
@@ -1542,10 +1635,14 @@ async function fetchDomesticFundamentals(code: string) {
   };
 }
 
-async function getWiseEncparam(forceRefresh = false): Promise<string | null> {
+async function getWiseEncparam(
+  forceRefresh = false,
+  opts: {useEdgeCache?: boolean; waitUntil?: (promise: Promise<unknown>) => void} = {},
+): Promise<string | null> {
   const cacheKey = 'wise:encparam';
+  const useEdgeCache = Boolean(opts.useEdgeCache);
   if (!forceRefresh) {
-    const cached = getCached<string>(cacheKey);
+    const cached = await getCachedOrEdge<string>(cacheKey, useEdgeCache);
     if (cached) return cached;
   }
   try {
@@ -1557,7 +1654,11 @@ async function getWiseEncparam(forceRefresh = false): Promise<string | null> {
     const html = await resp.text();
     const m = html.match(/encparam\s*[:=]\s*['"]([^'"]+)['"]/i);
     if (m?.[1]) {
-      setCached(cacheKey, m[1]);
+      setCachedAndEdge(cacheKey, m[1], {
+        useEdgeCache,
+        ttlSeconds: 1800,
+        waitUntil: opts.waitUntil,
+      });
       return m[1];
     }
   } catch {
@@ -1667,9 +1768,16 @@ function computeKrAnnualPercentileForSeries(
 async function fetchFastKrValuationPercentile(
   code: string,
   encparam: string | null,
+  opts: {
+    subrequestSafe?: boolean;
+    useEdgeCache?: boolean;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  } = {},
 ): Promise<KrValuationPercentileItem> {
   const cacheKey = `kr-val-pct:${code}`;
-  const cached = getCached<KrValuationPercentileItem>(cacheKey);
+  const useEdgeCache = Boolean(opts.useEdgeCache);
+  const subrequestSafe = Boolean(opts.subrequestSafe);
+  const cached = await getCachedOrEdge<KrValuationPercentileItem>(cacheKey, useEdgeCache);
   if (cached) return cached;
 
   const empty: KrValuationPercentileItem = {
@@ -1682,24 +1790,38 @@ async function fetchFastKrValuationPercentile(
   };
 
   try {
+    let symbolFetchCount = 0;
+    const maxSymbolFetches = subrequestSafe ? 3 : 10;
+
     const [ohlcvMax, cfHtml] = await Promise.all([
-      fetchNaverOHLCV(code, 'max', '1d'),
-      encparam
-        ? fetch(
-            `https://navercomp.wisereport.co.kr/v2/company/ajax/cF1001.aspx?cmp_cd=${encodeURIComponent(code)}&fin_typ=0&freq_typ=Y&encparam=${encodeURIComponent(encparam)}`,
-            {
-              headers: {
-                ...NAVER_HEADERS,
-                Referer: `https://navercomp.wisereport.co.kr/v2/company/c1040001.aspx?cmp_cd=${code}`,
-                'X-Requested-With': 'XMLHttpRequest',
+      fetchNaverOHLCV(code, 'max', '1d', {
+        subrequestSafe,
+        skipSupplement: subrequestSafe,
+        useEdgeCache,
+        waitUntil: opts.waitUntil,
+      }),
+      encparam && symbolFetchCount < maxSymbolFetches
+        ? (() => {
+            symbolFetchCount++;
+            return fetch(
+              `https://navercomp.wisereport.co.kr/v2/company/ajax/cF1001.aspx?cmp_cd=${encodeURIComponent(code)}&fin_typ=0&freq_typ=Y&encparam=${encodeURIComponent(encparam)}`,
+              {
+                headers: {
+                  ...NAVER_HEADERS,
+                  Referer: `https://navercomp.wisereport.co.kr/v2/company/c1040001.aspx?cmp_cd=${code}`,
+                  'X-Requested-With': 'XMLHttpRequest',
+                },
+                signal: timeoutSignal(6500),
               },
-              signal: timeoutSignal(6500),
-            },
-          )
-            .then((r) => (r.ok ? r.text() : ''))
-            .catch(() => '')
+            )
+              .then((r) => (r.ok ? r.text() : ''))
+              .catch(() => '');
+          })()
         : Promise.resolve(''),
     ]);
+
+    // Reserve 1 slot for fetchNaverOHLCV above so total per symbol stays <= maxSymbolFetches
+    symbolFetchCount += 1;
 
     const wiseMap = parseWiseReportCF1001Html(cfHtml);
     let annualEntries = Array.from(wiseMap.entries())
@@ -1713,7 +1835,8 @@ async function fetchFastKrValuationPercentile(
         bps: v.bps,
       }));
 
-    if (annualEntries.length === 0) {
+    if (annualEntries.length === 0 && symbolFetchCount < maxSymbolFetches) {
+      symbolFetchCount++;
       const finA = await fetch(
         `https://m.stock.naver.com/api/stock/${encodeURIComponent(code)}/finance/annual`,
         {headers: NAVER_HEADERS, signal: timeoutSignal(5000)},
@@ -1742,7 +1865,11 @@ async function fetchFastKrValuationPercentile(
 
     const rawBars = ohlcvMax?.bars ?? [];
     if (rawBars.length === 0 || annualEntries.length === 0) {
-      setCached(cacheKey, empty);
+      setCachedAndEdge(cacheKey, empty, {
+        useEdgeCache,
+        ttlSeconds: 900,
+        waitUntil: opts.waitUntil,
+      });
       return empty;
     }
 
@@ -1765,7 +1892,7 @@ async function fetchFastKrValuationPercentile(
 
     let snapPer: number | null = null;
     let snapPbr: number | null = null;
-    if (perOut.mult === null || pbrOut.mult === null) {
+    if (!subrequestSafe && (perOut.mult === null || pbrOut.mult === null)) {
       const integJson = await fetch(
         `https://m.stock.naver.com/api/stock/${encodeURIComponent(code)}/integration`,
         {headers: NAVER_HEADERS, signal: timeoutSignal(4500)},
@@ -1794,7 +1921,11 @@ async function fetchFastKrValuationPercentile(
       annualCount: annualEntries.length,
       annualSpan,
     };
-    setCached(cacheKey, result);
+    setCachedAndEdge(cacheKey, result, {
+      useEdgeCache,
+      ttlSeconds: 1800,
+      waitUntil: opts.waitUntil,
+    });
     return result;
   } catch {
     return empty;
@@ -2082,9 +2213,16 @@ async function fetchSecAnnualRows(
 
 async function fetchFastUsValuationPercentile(
   reutersCode: string,
+  opts: {
+    subrequestSafe?: boolean;
+    useEdgeCache?: boolean;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  } = {},
 ): Promise<KrValuationPercentileItem> {
   const cacheKey = `us-val-pct:${reutersCode}`;
-  const cached = getCached<KrValuationPercentileItem>(cacheKey);
+  const useEdgeCache = Boolean(opts.useEdgeCache);
+  const subrequestSafe = Boolean(opts.subrequestSafe);
+  const cached = await getCachedOrEdge<KrValuationPercentileItem>(cacheKey, useEdgeCache);
   if (cached) return cached;
 
   const empty: KrValuationPercentileItem = {
@@ -2099,8 +2237,15 @@ async function fetchFastUsValuationPercentile(
   try {
     const encCode = encodeURIComponent(reutersCode);
     const [ohlcvMax, secRows, finAResp, basicResp] = await Promise.all([
-      fetchNaverOHLCV(reutersCode, 'max', '1d').catch(() => null),
-      fetchSecAnnualRows(reutersCode, () => null).catch(() => []),
+      fetchNaverOHLCV(reutersCode, 'max', '1d', {
+        subrequestSafe,
+        skipSupplement: subrequestSafe,
+        useEdgeCache,
+        waitUntil: opts.waitUntil,
+      }).catch(() => null),
+      subrequestSafe
+        ? Promise.resolve([])
+        : fetchSecAnnualRows(reutersCode, () => null).catch(() => []),
       fetch(`https://api.stock.naver.com/stock/${encCode}/finance/annual`, {
         headers: NAVER_HEADERS,
         signal: timeoutSignal(5500),
@@ -2209,7 +2354,11 @@ async function fetchFastUsValuationPercentile(
         perMult: snapPer,
         pbrMult: snapPbr,
       };
-      setCached(cacheKey, fallback);
+      setCachedAndEdge(cacheKey, fallback, {
+        useEdgeCache,
+        ttlSeconds: 900,
+        waitUntil: opts.waitUntil,
+      });
       return fallback;
     }
 
@@ -2250,7 +2399,11 @@ async function fetchFastUsValuationPercentile(
       annualCount: annualEntries.length,
       annualSpan,
     };
-    setCached(cacheKey, result);
+    setCachedAndEdge(cacheKey, result, {
+      useEdgeCache,
+      ttlSeconds: 1800,
+      waitUntil: opts.waitUntil,
+    });
     return result;
   } catch {
     return empty;
@@ -2618,7 +2771,12 @@ export async function handleApiRequest(
     const interval = ALLOWED_INTERVALS.has(rawInterval) ? rawInterval : '1d';
 
     const norm = normalizeSymbolInput(rawSymbol);
-    const data = await fetchNaverOHLCV(norm.queryId, range, interval);
+    const data = await fetchNaverOHLCV(norm.queryId, range, interval, {
+      subrequestSafe,
+      skipSupplement: false,
+      useEdgeCache: subrequestSafe,
+      waitUntil: options.waitUntil,
+    });
     if (!data) {
       return jsonResponse(
         {error: `${rawSymbol} 시세 데이터를 네이버 금융에서 불러오지 못했습니다.`},
@@ -2681,7 +2839,7 @@ export async function handleApiRequest(
     if (!body || !Array.isArray(body.symbols)) {
       return jsonResponse({error: 'symbols 배열이 필요합니다.'}, 400);
     }
-    const maxSymbols = subrequestSafe ? 30 : 200;
+    const maxSymbols = subrequestSafe ? 15 : 200;
     const cleanSymbols = body.symbols
       .filter((s): s is string => typeof s === 'string' && SYMBOL_REGEX.test(s.trim()))
       .map((s) => s.trim())
@@ -2701,7 +2859,7 @@ export async function handleApiRequest(
         : '1d';
 
     const results: Record<string, NormalizedOHLCVBar[]> = {};
-    const CONCURRENCY = subrequestSafe ? 8 : 24;
+    const CONCURRENCY = subrequestSafe ? 4 : 24;
     let cursor = 0;
 
     const workers = Array.from(
@@ -2709,7 +2867,12 @@ export async function handleApiRequest(
       async () => {
         while (cursor < cleanSymbols.length) {
           const sym = cleanSymbols[cursor++];
-          const ohlcv = await fetchNaverOHLCV(sym, range, interval);
+          const ohlcv = await fetchNaverOHLCV(sym, range, interval, {
+            subrequestSafe,
+            skipSupplement: subrequestSafe,
+            useEdgeCache: subrequestSafe,
+            waitUntil: options.waitUntil,
+          });
           if (ohlcv && ohlcv.bars.length > 0) {
             results[sym] = ohlcv.bars;
           }
@@ -2732,7 +2895,7 @@ export async function handleApiRequest(
     if (!body || !Array.isArray(body.symbols)) {
       return jsonResponse({error: 'symbols 배열이 필요합니다.'}, 400);
     }
-    const maxSymbols = subrequestSafe ? 16 : 200;
+    const maxSymbols = subrequestSafe ? 15 : 200;
     const cleanSymbols = body.symbols
       .filter((s): s is string => typeof s === 'string' && /^\d{6}$/.test(s.trim()))
       .map((s) => s.trim())
@@ -2742,9 +2905,12 @@ export async function handleApiRequest(
       return jsonResponse({error: '유효한 국내 종목 코드가 없습니다.'}, 400);
     }
 
-    const encparam = await getWiseEncparam(false);
+    const encparam = await getWiseEncparam(false, {
+      useEdgeCache: subrequestSafe,
+      waitUntil: options.waitUntil,
+    });
     const results: Record<string, KrValuationPercentileItem> = {};
-    const CONCURRENCY = subrequestSafe ? 8 : 16;
+    const CONCURRENCY = subrequestSafe ? 4 : 16;
     let cursor = 0;
 
     const workers = Array.from(
@@ -2752,7 +2918,11 @@ export async function handleApiRequest(
       async () => {
         while (cursor < cleanSymbols.length) {
           const sym = cleanSymbols[cursor++];
-          results[sym] = await fetchFastKrValuationPercentile(sym, encparam);
+          results[sym] = await fetchFastKrValuationPercentile(sym, encparam, {
+            subrequestSafe,
+            useEdgeCache: subrequestSafe,
+            waitUntil: options.waitUntil,
+          });
         }
       },
     );
@@ -2770,7 +2940,7 @@ export async function handleApiRequest(
     if (!body || !Array.isArray(body.symbols)) {
       return jsonResponse({error: 'symbols 배열이 필요합니다.'}, 400);
     }
-    const maxSymbols = subrequestSafe ? 10 : 200;
+    const maxSymbols = subrequestSafe ? 15 : 200;
     const cleanSymbols = body.symbols
       .filter((s): s is string => typeof s === 'string' && SYMBOL_REGEX.test(s.trim()))
       .map((s) => s.trim())
@@ -2781,7 +2951,7 @@ export async function handleApiRequest(
     }
 
     const results: Record<string, KrValuationPercentileItem> = {};
-    const CONCURRENCY = 6;
+    const CONCURRENCY = subrequestSafe ? 4 : 6;
     let cursor = 0;
 
     const workers = Array.from(
@@ -2789,7 +2959,11 @@ export async function handleApiRequest(
       async () => {
         while (cursor < cleanSymbols.length) {
           const sym = cleanSymbols[cursor++];
-          results[sym] = await fetchFastUsValuationPercentile(sym);
+          results[sym] = await fetchFastUsValuationPercentile(sym, {
+            subrequestSafe,
+            useEdgeCache: subrequestSafe,
+            waitUntil: options.waitUntil,
+          });
         }
       },
     );

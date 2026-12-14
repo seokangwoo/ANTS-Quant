@@ -48,7 +48,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
   }
 
-  const response = await handleApiRequest(request, {subrequestSafe: true});
+  const response = await handleApiRequest(request, {
+    subrequestSafe: true,
+    waitUntil: (promise) => context.waitUntil(promise),
+  });
 
   if (edgeCache && response.status === 200) {
     try {
