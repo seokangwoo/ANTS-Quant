@@ -47,6 +47,7 @@ import {
   toYahooTicker,
 } from '../api/marketApi';
 import {onRequest as pagesOnRequest} from '../../functions/api/[[path]]';
+import workerEntry from '../../worker';
 
 function makeSyntheticTrendBars(count: number): OHLCVBar[] {
   const bars: OHLCVBar[] = [];
@@ -898,3 +899,51 @@ test('handleApiRequest and Cloudflare Pages Function handle health, validation e
   assert.equal(pagesHealthRes.status, 200);
   assert.deepEqual(await pagesHealthRes.json(), {ok: true});
 });
+
+test('Cloudflare Worker entrypoint routes /api/* to marketApi and static paths to env.ASSETS', async () => {
+  let assetCalls = 0;
+  const mockEnv = {
+    ASSETS: {
+      fetch: async (req: Request | string) => {
+        assetCalls++;
+        const url = typeof req === 'string' ? req : req.url;
+        return new Response(`ASSET:${new URL(url).pathname}`, {status: 200});
+      },
+    },
+  };
+  const mockCtx = {waitUntil: () => {}};
+
+  const apiHealth = await workerEntry.fetch(
+    new Request('https://quant.antsinvest.workers.dev/api/health'),
+    mockEnv,
+    mockCtx,
+  );
+  assert.equal(apiHealth.status, 200);
+  assert.deepEqual(await apiHealth.json(), {ok: true});
+  assert.equal(assetCalls, 0);
+
+  const apiOptions = await workerEntry.fetch(
+    new Request('https://quant.antsinvest.workers.dev/api/ohlcv', {method: 'OPTIONS'}),
+    mockEnv,
+    mockCtx,
+  );
+  assert.equal(apiOptions.status, 204);
+  assert.equal(assetCalls, 0);
+
+  const staticHome = await workerEntry.fetch(
+    new Request('https://quant.antsinvest.workers.dev/'),
+    mockEnv,
+    mockCtx,
+  );
+  assert.equal(staticHome.status, 200);
+  assert.equal(await staticHome.text(), 'ASSET:/');
+  assert.equal(assetCalls, 1);
+
+  const noAssets = await workerEntry.fetch(
+    new Request('https://quant.antsinvest.workers.dev/app.js'),
+    {},
+    mockCtx,
+  );
+  assert.equal(noAssets.status, 404);
+});
+
