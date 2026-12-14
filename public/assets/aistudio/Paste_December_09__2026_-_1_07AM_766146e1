@@ -1,0 +1,1420 @@
+# DynRegress 분석 컨텍스트 (삼성전자 · 005930)
+
+> 아래 데이터는 동적 선형회귀 채널 오버레이 및 기울기 전략 백테스트 시스템(DynRegress)에서 추출한 전체 분석 스냅샷입니다. 알고리즘 검토, 채널/추세 해석, 파라미터 개선 또는 트레이딩 전략 피드백에 바로 활용할 수 있습니다.
+
+## 1. 종목 및 현재 채널 스냅샷
+- **종목 / 티커**: 삼성전자 (005930)
+- **통화 / 타임프레임**: KRW / MAX · 일봉
+- **전체 데이터 기간**: 1990-01-03 ~ 2026-12-08 (9,526봉)
+- **최신 봉 (2026-12-08)**: 시 180,500 / 고 187,600 / 저 180,300 / 종 186,200 / 거래량 11,471,097
+- **최신 지표**: RVOL 0.86x · ATR% 6.74% · 동적 윈도우 N(t)=44봉
+- **현재 활성 채널 (#2757)**: 시작 2026-11-13 → 앵커 2026-12-07 → 현재 2026-12-08 (R²=0.038)
+- **현재 밴드 범위 (±2.0σ)**: 하단 163,383 · 중심 184,854 · 상단 206,325
+- **채널 내 위치 (-100%~+100% 기준)**: +6.3%
+- **현재 기울기**: -407.11 / 봉 (-0.219%/봉) · 앵커 시점 기울기: -407.11 / 봉
+- **현재 전략 포지션**: SHORT
+
+## 2. 모델 파라미터 및 규칙
+- **신규 채널 참조 시작점 (anchorMode)**: `swing` (상단 돌파 시 직전 확정 스윙 저가, 하단 돌파 시 직전 확정 스윙 고가 — 좌 5봉 · 우 2봉 확인)
+- **채널 이탈 전환 조건 (breakRule)**: `both` (상·하단 어느 쪽이든 터치 시 절단·재생성)
+- **동적 윈도우 설정**: 기준 40봉 (범위 14~90봉), 기준선 Lookback 20봉, α(RVOL)=0.45, β(ATR%)=0.55, 방향=`contract`
+- **밴드/판정 설정**: 폭 ±2.0σ, 터치 기준=`wick`, 회귀 가격=`close`, 최소 유지 봉수=1봉, 백워드 비율=100%
+- **백테스트 설정**: 포지션 모드=`long_short`, 체결 시점=`anchor_close`, 편도 수수료=0.05%, 테스트 구간=1990-01-03 ~ 2026-12-08 (9526봉)
+
+## 3. 세그먼트 요약 및 최근 채널 목록 (최근 25개)
+- **총 채널 수**: 2757개 (상단터치 1403회 / 하단터치 1353회) · 평균 윈도우 14.3봉 · 평균 전진 유지 3.4봉 · 평균 R² 0.525
+
+| ID | 시작(DrawStart) | 앵커(Anchor) | 최종적합(FitEnd) | 종료(End) | W | 전진봉 | 앵커기울기 | 최종기울기 | R² | 결과 |
+|---:|:---|:---|:---|:---|---:|---:|---:|---:|---:|:---|
+| #2733 | 2026-06-19 | 2026-07-02 | 2026-07-02 | 2026-07-31 | 10 | 20 | -5069.70 | -5069.70 | 0.445 | upper |
+| #2734 | 2026-07-20 | 2026-07-31 | 2026-07-31 | 2026-08-12 | 10 | 8 | -3654.55 | -3654.55 | 0.227 | upper |
+| #2735 | 2026-07-29 | 2026-08-12 | 2026-08-12 | 2026-08-18 | 11 | 3 | 2190.91 | 2190.91 | 0.182 | upper |
+| #2736 | 2026-07-29 | 2026-08-18 | 2026-08-18 | 2026-08-25 | 14 | 5 | 3591.21 | 3591.21 | 0.506 | lower |
+| #2737 | 2026-08-18 | 2026-08-25 | 2026-08-25 | 2026-09-22 | 6 | 20 | -528.57 | -528.57 | 0.007 | upper |
+| #2738 | 2026-09-15 | 2026-09-22 | 2026-09-22 | 2026-09-28 | 6 | 2 | 5814.29 | 5814.29 | 0.905 | lower |
+| #2739 | 2026-09-08 | 2026-09-28 | 2026-09-28 | 2026-10-12 | 13 | 8 | 1082.42 | 1082.42 | 0.137 | lower |
+| #2740 | 2026-09-23 | 2026-10-12 | 2026-10-12 | 2026-10-13 | 10 | 1 | -2342.42 | -2342.42 | 0.589 | lower |
+| #2741 | 2026-09-23 | 2026-10-13 | 2026-10-13 | 2026-10-15 | 11 | 2 | -3427.27 | -3427.27 | 0.647 | lower |
+| #2742 | 2026-10-07 | 2026-10-15 | 2026-10-15 | 2026-10-16 | 6 | 1 | -11714.29 | -11714.29 | 0.941 | upper |
+| #2743 | 2026-10-01 | 2026-10-16 | 2026-10-16 | 2026-10-19 | 10 | 1 | -7918.18 | -7918.18 | 0.903 | upper |
+| #2744 | 2026-10-01 | 2026-10-19 | 2026-10-19 | 2026-10-21 | 11 | 2 | -7140.91 | -7140.91 | 0.881 | upper |
+| #2745 | 2026-10-01 | 2026-10-21 | 2026-10-21 | 2026-10-22 | 13 | 1 | -6167.58 | -6167.58 | 0.852 | upper |
+| #2746 | 2026-10-15 | 2026-10-22 | 2026-10-22 | 2026-10-23 | 6 | 1 | 1142.86 | 1142.86 | 0.097 | lower |
+| #2747 | 2026-10-07 | 2026-10-23 | 2026-10-23 | 2026-10-27 | 12 | 2 | -4853.15 | -4853.15 | 0.702 | upper |
+| #2748 | 2026-10-15 | 2026-10-27 | 2026-10-27 | 2026-10-28 | 9 | 1 | 750.00 | 750.00 | 0.102 | upper |
+| #2749 | 2026-10-15 | 2026-10-28 | 2026-10-28 | 2026-11-03 | 10 | 4 | 2109.09 | 2109.09 | 0.343 | lower |
+| #2750 | 2026-10-07 | 2026-11-03 | 2026-11-03 | 2026-11-06 | 19 | 3 | -1445.61 | -1445.61 | 0.219 | lower |
+| #2751 | 2026-10-29 | 2026-11-06 | 2026-11-06 | 2026-11-11 | 7 | 3 | -5625.00 | -5625.00 | 0.738 | upper |
+| #2752 | 2026-10-23 | 2026-11-11 | 2026-11-11 | 2026-12-01 | 14 | 14 | -2422.42 | -2422.42 | 0.395 | upper |
+| #2753 | 2026-11-06 | 2026-12-01 | 2026-12-01 | 2026-12-02 | 18 | 1 | -1224.05 | -1224.05 | 0.305 | upper |
+| #2754 | 2026-11-25 | 2026-12-02 | 2026-12-02 | 2026-12-03 | 6 | 1 | 5914.29 | 5914.29 | 0.889 | lower |
+| #2755 | 2026-11-13 | 2026-12-03 | 2026-12-03 | 2026-12-04 | 15 | 1 | -583.57 | -583.57 | 0.053 | upper |
+| #2756 | 2026-11-25 | 2026-12-04 | 2026-12-04 | 2026-12-07 | 8 | 1 | 4186.90 | 4186.90 | 0.754 | lower |
+| #2757 | 2026-11-13 | 2026-12-07 | 2026-12-07 | 2026-12-08 | 17 | 1 | -407.11 | -407.11 | 0.038 | active |
+
+## 4. 기울기 전략 백테스트 요약 및 최근 거래 (최근 25건)
+- **전략 누적 수익률**: -99.20% vs **B&H**: +315.63% (**알파**: -414.83%p)
+- **CAGR**: -12.27% · **MDD**: -99.73% · **Sharpe**: 0.11 · **승률**: 37.5% · **Profit Factor**: 1.14 · **총 거래**: 850회 (Long 425 / Short 425, 현금비중 0.4%)
+
+| # | 방향 | 진입일 | 청산일 | 진입가 | 청산가 | 보유봉 | 순수익률(%) | 누적수익률(%) | 상태 |
+|---:|:---|:---|:---|---:|---:|---:|---:|---:|:---|
+| 826 | SHORT | 2025-05-22 | 2025-05-23 | 54,700 | 54,200 | 1 | +0.81% | -99.73% | CLOSED |
+| 827 | LONG | 2025-05-23 | 2025-08-20 | 54,200 | 70,500 | 60 | +29.94% | -99.65% | CLOSED |
+| 828 | SHORT | 2025-08-20 | 2025-08-21 | 70,500 | 70,600 | 1 | -0.24% | -99.65% | CLOSED |
+| 829 | LONG | 2025-08-21 | 2025-11-07 | 70,600 | 97,900 | 51 | +38.53% | -99.51% | CLOSED |
+| 830 | SHORT | 2025-11-07 | 2025-12-05 | 97,900 | 108,400 | 20 | -10.81% | -99.57% | CLOSED |
+| 831 | LONG | 2025-12-05 | 2025-12-15 | 108,400 | 104,800 | 6 | -3.42% | -99.58% | CLOSED |
+| 832 | SHORT | 2025-12-15 | 2025-12-17 | 104,800 | 107,900 | 2 | -3.06% | -99.59% | CLOSED |
+| 833 | LONG | 2025-12-17 | 2026-03-09 | 107,900 | 173,500 | 51 | +60.64% | -99.35% | CLOSED |
+| 834 | SHORT | 2026-03-09 | 2026-03-11 | 173,500 | 190,000 | 2 | -9.60% | -99.41% | CLOSED |
+| 835 | LONG | 2026-03-11 | 2026-03-30 | 190,000 | 176,300 | 13 | -7.30% | -99.45% | CLOSED |
+| 836 | SHORT | 2026-03-30 | 2026-04-07 | 176,300 | 196,500 | 6 | -11.55% | -99.52% | CLOSED |
+| 837 | LONG | 2026-04-07 | 2026-07-01 | 196,500 | 314,500 | 57 | +59.89% | -99.24% | CLOSED |
+| 838 | SHORT | 2026-07-01 | 2026-08-12 | 314,500 | 255,500 | 29 | +18.64% | -99.21% | CLOSED |
+| 839 | LONG | 2026-08-12 | 2026-08-25 | 255,500 | 257,000 | 8 | +0.49% | -99.21% | CLOSED |
+| 840 | SHORT | 2026-08-25 | 2026-09-22 | 257,000 | 277,500 | 20 | -8.07% | -99.28% | CLOSED |
+| 841 | LONG | 2026-09-22 | 2026-10-12 | 277,500 | 251,000 | 10 | -9.64% | -99.35% | CLOSED |
+| 842 | SHORT | 2026-10-12 | 2026-10-22 | 251,000 | 214,500 | 8 | +14.43% | -99.26% | CLOSED |
+| 843 | LONG | 2026-10-22 | 2026-10-23 | 214,500 | 213,500 | 1 | -0.57% | -99.27% | CLOSED |
+| 844 | SHORT | 2026-10-23 | 2026-10-27 | 213,500 | 225,000 | 2 | -5.48% | -99.31% | CLOSED |
+| 845 | LONG | 2026-10-27 | 2026-11-03 | 225,000 | 222,000 | 5 | -1.43% | -99.32% | CLOSED |
+| 846 | SHORT | 2026-11-03 | 2026-12-02 | 222,000 | 192,000 | 21 | +13.40% | -99.25% | CLOSED |
+| 847 | LONG | 2026-12-02 | 2026-12-03 | 192,000 | 200,000 | 1 | +4.06% | -99.22% | CLOSED |
+| 848 | SHORT | 2026-12-03 | 2026-12-04 | 200,000 | 190,900 | 1 | +4.45% | -99.18% | CLOSED |
+| 849 | LONG | 2026-12-04 | 2026-12-07 | 190,900 | 186,100 | 1 | -2.61% | -99.20% | CLOSED |
+| 850 | SHORT | 2026-12-07 | 2026-12-08 | 186,100 | 186,200 | 1 | -0.10% | -99.20% | OPEN |
+
+## 5. OHLCV 및 동적 지표 시계열 (60봉)
+```csv
+Date,Open,High,Low,Close,Volume,RVOL,ATRPct,DynWindow
+2026-09-10,269000,270500,263500,269000,22517075,0.955,5.452,48
+2026-09-11,258000,261500,256500,259500,13939111,0.827,5.592,50
+2026-09-14,249500,254500,247000,248500,17776098,0.864,5.781,47
+2026-09-15,248000,252000,246000,250500,11435506,0.731,5.497,52
+2026-09-16,248000,254000,247500,253500,11757106,0.683,5.227,54
+2026-09-17,257000,259000,251500,256000,11827514,0.673,5.015,55
+2026-09-18,261000,262000,257500,260000,17489615,0.842,4.750,51
+2026-09-21,264000,275000,263500,275000,22261519,1.083,4.560,46
+2026-09-22,283000,283500,271500,277500,18157410,1.088,4.505,45
+2026-09-23,284500,286500,281000,286500,20864376,1.169,4.276,44
+2026-09-28,284500,285500,268500,270000,21346064,1.215,4.690,41
+2026-09-29,266000,276000,266000,275000,15963864,1.078,4.535,43
+2026-09-30,274500,276000,267500,269500,16477580,1.027,4.522,44
+2026-10-01,266500,276000,264500,274500,13741073,0.923,4.422,46
+2026-10-02,273500,277000,271500,276000,11501250,0.808,4.226,49
+2026-10-06,278500,279000,270000,273000,12913819,0.793,4.203,49
+2026-10-07,269500,279500,268000,269000,16395504,0.888,4.266,46
+2026-10-08,269500,270000,262000,263000,21259056,1.075,4.269,42
+2026-10-12,260000,262500,249000,251000,19771955,1.130,4.552,39
+2026-10-13,241500,244000,228000,234000,26790913,1.343,5.236,33
+2026-10-14,233500,241500,230000,234500,19009052,1.230,5.202,35
+2026-10-15,216500,221500,204500,207500,34330565,1.566,6.492,28
+2026-10-16,215000,222500,210500,217000,18908560,1.305,6.258,31
+2026-10-19,207000,224000,206500,223500,17617415,1.131,6.201,33
+2026-10-20,219500,219500,208000,209000,16561224,1.009,6.687,34
+2026-10-21,217000,228000,217000,223500,17268762,0.961,6.414,36
+2026-10-22,221500,226000,212000,214500,11469322,0.788,6.672,38
+2026-10-23,206000,215500,203500,213500,16145972,0.835,6.626,38
+2026-10-26,213500,216000,211500,213500,11376006,0.734,6.303,42
+2026-10-27,222000,225500,220000,225000,14196879,0.769,5.935,43
+2026-10-28,231000,247000,228000,245000,17840544,0.895,5.702,41
+2026-10-29,241000,249000,226000,230500,24975596,1.144,6.341,35
+2026-10-30,223500,229500,216500,220500,19668075,1.116,6.609,35
+2026-11-02,219000,232000,217000,230000,14537981,0.959,6.349,39
+2026-11-03,220500,223000,217000,222000,13391670,0.847,6.526,41
+2026-11-04,226500,228000,208000,221500,22248738,1.019,6.719,37
+2026-11-05,213000,213500,199800,201500,24657743,1.155,7.627,33
+2026-11-06,180000,196500,179200,193500,35516270,1.474,8.198,29
+2026-11-09,187200,195400,183800,187000,19855892,1.238,8.320,32
+2026-11-10,199400,201500,196400,197300,15289184,1.016,7.848,36
+2026-11-11,197100,208500,196300,208000,16238236,0.933,7.331,39
+2026-11-12,208500,214000,206000,206500,19721557,1.003,7.134,39
+2026-11-13,214000,216000,205000,209000,12829515,0.857,6.921,43
+2026-11-16,206500,208000,194900,195000,16163286,0.877,7.404,41
+2026-11-17,191400,195900,189200,189800,16773338,0.904,7.316,41
+2026-11-18,196900,199950,188800,196400,17692254,0.943,6.971,41
+2026-11-19,196000,197600,189800,197400,12836690,0.826,6.722,44
+2026-11-20,188100,189300,180100,180900,17713847,0.900,7.495,40
+2026-11-23,177600,181000,171500,180600,19587800,0.977,7.347,39
+2026-11-24,193200,193700,182500,182900,17079045,0.944,7.248,41
+2026-11-25,178500,179900,166000,166900,22046619,1.054,8.098,37
+2026-11-26,172900,176700,170700,171500,13966982,0.907,7.726,41
+2026-11-27,171200,179900,169000,179500,14441255,0.852,7.288,43
+2026-11-30,182500,191700,181200,191100,24506445,1.084,6.813,40
+2026-12-01,194100,198700,189200,194800,17916945,1.017,6.555,42
+2026-12-02,197300,202500,191600,192000,16838236,0.962,6.581,43
+2026-12-03,195500,202000,194500,200000,14065306,0.870,6.223,46
+2026-12-04,207500,210500,188400,190900,26210588,1.180,6.881,38
+2026-12-07,193000,193700,183100,186100,15903784,1.047,6.961,40
+2026-12-08,180500,187600,180300,186200,11471097,0.857,6.741,44
+```
+
+## 6. 핵심 알고리즘 소스코드
+### `src/utils/regressionEngine.ts`
+```typescript
+export interface OHLCVBar {
+  time: number;
+  dateLabel: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export type AdaptationDirection = 'contract' | 'expand';
+export type TouchSource = 'wick' | 'close';
+export type PriceSource = 'close' | 'hlc3';
+export type BreakRule = 'both' | 'counter_trend';
+export type AnchorMode = 'swing' | 'dynamic';
+
+export interface RegressionConfig {
+  baseWindow: number;
+  minWindow: number;
+  maxWindow: number;
+  baselineLookback: number;
+  volumeWeight: number;
+  volatilityWeight: number;
+  adaptationDirection: AdaptationDirection;
+  bandMultiplier: number;
+  backwardRatio: number; // fraction of dynamic window W to draw backward from touch bar (default 1.0)
+  touchSource: TouchSource;
+  minHoldBars: number;
+  priceSource: PriceSource;
+  breakRule: BreakRule;
+  anchorMode: AnchorMode;
+  swingPivotLeft: number;
+  swingPivotRight: number;
+}
+
+export const DEFAULT_REGRESSION_CONFIG: RegressionConfig = {
+  baseWindow: 40,
+  minWindow: 14,
+  maxWindow: 90,
+  baselineLookback: 20,
+  volumeWeight: 0.45,
+  volatilityWeight: 0.55,
+  adaptationDirection: 'contract',
+  bandMultiplier: 2.0,
+  backwardRatio: 1.0,
+  touchSource: 'wick',
+  minHoldBars: 1,
+  priceSource: 'close',
+  breakRule: 'both',
+  anchorMode: 'swing',
+  swingPivotLeft: 5,
+  swingPivotRight: 2,
+};
+
+export interface BarMetrics {
+  index: number;
+  price: number;
+  tr: number;
+  atr: number;
+  atrPct: number;
+  atrPctBaseline: number;
+  volRatio: number;
+  volSma: number;
+  rvolRaw: number;
+  rvol: number;
+  intensityFactor: number;
+  dynamicWindow: number;
+}
+
+export type SegmentTouchType = 'upper' | 'lower' | 'active';
+
+export interface RegressionSegment {
+  id: number;
+  anchorIdx: number;
+  fitStart: number;
+  fitEnd: number;
+  drawStart: number;
+  endIdx: number;
+  windowUsed: number;
+  backwardBars: number;
+  overlapBars: number;
+  forwardBars: number;
+  anchorSlope: number;
+  slope: number;
+  intercept: number;
+  stdDev: number;
+  rSquared: number;
+  bandMultiplier: number;
+  touchType: SegmentTouchType;
+  touchPrice: number | null;
+  rvolAtAnchor: number;
+  volRatioAtAnchor: number;
+  colorIndex: number;
+}
+
+export interface RegressionSummary {
+  totalSegments: number;
+  upperTouches: number;
+  lowerTouches: number;
+  avgWindow: number;
+  minWindowUsed: number;
+  maxWindowUsed: number;
+  avgForwardDuration: number;
+  avgOverlapBars: number;
+  avgRSquared: number;
+}
+
+export interface RegressionResult {
+  barMetrics: BarMetrics[];
+  segments: RegressionSegment[];
+  summary: RegressionSummary;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function getSourcePrice(bar: OHLCVBar, source: PriceSource): number {
+  if (source === 'hlc3') {
+    return (bar.high + bar.low + bar.close) / 3;
+  }
+  return bar.close;
+}
+
+export function evalSegmentAt(
+  seg: RegressionSegment,
+  barIndex: number,
+): {center: number; upper: number; lower: number} {
+  const x = barIndex - seg.fitStart;
+  const center = seg.slope * x + seg.intercept;
+  const band = seg.bandMultiplier * seg.stdDev;
+  return {
+    center,
+    upper: center + band,
+    lower: center - band,
+  };
+}
+
+function fitOLS(
+  prices: number[],
+  fitStart: number,
+  fitEnd: number,
+): {slope: number; intercept: number; stdDev: number; rSquared: number} {
+  const n = fitEnd - fitStart + 1;
+  if (n <= 1) {
+    return {
+      slope: 0,
+      intercept: prices[fitStart] ?? 0,
+      stdDev: 0,
+      rSquared: 0,
+    };
+  }
+
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += i;
+    sumY += prices[fitStart + i];
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+
+  let covXY = 0;
+  let varX = 0;
+  let varY = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = i - meanX;
+    const dy = prices[fitStart + i] - meanY;
+    covXY += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+
+  const slope = varX > 1e-12 ? covXY / varX : 0;
+  const intercept = meanY - slope * meanX;
+
+  let sse = 0;
+  for (let i = 0; i < n; i++) {
+    const pred = slope * i + intercept;
+    const err = prices[fitStart + i] - pred;
+    sse += err * err;
+  }
+
+  const dof = n > 2 ? n - 2 : n;
+  const stdDev = Math.sqrt(sse / dof);
+  const rSquared = varY > 1e-12 ? clamp(1 - sse / varY, 0, 1) : 0;
+
+  return {slope, intercept, stdDev, rSquared};
+}
+
+function computeConfirmedPivots(
+  bars: OHLCVBar[],
+  leftBars: number,
+  rightBars: number,
+): {highPivots: number[]; lowPivots: number[]} {
+  const highPivots: number[] = [];
+  const lowPivots: number[] = [];
+  const L = Math.max(1, leftBars);
+  const R = Math.max(1, rightBars);
+
+  for (let i = L; i < bars.length - R; i++) {
+    let isHigh = true;
+    let isLow = true;
+    for (let j = i - L; j <= i + R; j++) {
+      if (j === i) continue;
+      if (bars[j].high > bars[i].high) isHigh = false;
+      if (bars[j].low < bars[i].low) isLow = false;
+      // Tie-break plateaus/flat troughs toward the rightmost bar
+      if (j > i && bars[j].high === bars[i].high) isHigh = false;
+      if (j > i && bars[j].low === bars[i].low) isLow = false;
+      if (!isHigh && !isLow) break;
+    }
+    if (isHigh) highPivots.push(i);
+    if (isLow) lowPivots.push(i);
+  }
+
+  return {highPivots, lowPivots};
+}
+
+export function computeDynamicRegression(
+  bars: OHLCVBar[],
+  config: RegressionConfig,
+): RegressionResult {
+  if (bars.length === 0) {
+    return {
+      barMetrics: [],
+      segments: [],
+      summary: {
+        totalSegments: 0,
+        upperTouches: 0,
+        lowerTouches: 0,
+        avgWindow: 0,
+        minWindowUsed: 0,
+        maxWindowUsed: 0,
+        avgForwardDuration: 0,
+        avgOverlapBars: 0,
+        avgRSquared: 0,
+      },
+    };
+  }
+
+  const minW = Math.max(5, Math.min(config.minWindow, config.maxWindow));
+  const maxW = Math.max(minW, Math.max(config.minWindow, config.maxWindow));
+  const baseW = clamp(config.baseWindow, minW, maxW);
+  const lookback = Math.max(5, config.baselineLookback);
+  const atrPeriod = 14;
+
+  const prices = bars.map((b) => getSourcePrice(b, config.priceSource));
+  const trs: number[] = new Array(bars.length).fill(0);
+  const atrs: number[] = new Array(bars.length).fill(0);
+  const atrPcts: number[] = new Array(bars.length).fill(0);
+  const volSmas: number[] = new Array(bars.length).fill(0);
+
+  let volSum = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (i === 0) {
+      trs[i] = Math.max(b.high - b.low, 1e-9);
+      atrs[i] = trs[i];
+    } else {
+      const prevClose = bars[i - 1].close;
+      trs[i] = Math.max(
+        b.high - b.low,
+        Math.abs(b.high - prevClose),
+        Math.abs(b.low - prevClose),
+      );
+      if (i < atrPeriod) {
+        let sumTr = 0;
+        for (let j = 0; j <= i; j++) sumTr += trs[j];
+        atrs[i] = sumTr / (i + 1);
+      } else {
+        atrs[i] = (atrs[i - 1] * (atrPeriod - 1) + trs[i]) / atrPeriod;
+      }
+    }
+    atrPcts[i] = b.close > 1e-9 ? atrs[i] / b.close : 0;
+
+    volSum += b.volume;
+    if (i >= lookback) {
+      volSum -= bars[i - lookback].volume;
+    }
+    const denomCount = Math.min(i + 1, lookback);
+    volSmas[i] = volSum / denomCount;
+  }
+
+  const barMetrics: BarMetrics[] = new Array(bars.length);
+  let atrPctSum = 0;
+  let rvolEma = 1;
+  const rvolAlpha = 2 / (3 + 1); // 3-bar EMA smoothing for RVOL stability
+
+  for (let i = 0; i < bars.length; i++) {
+    atrPctSum += atrPcts[i];
+    if (i >= lookback) {
+      atrPctSum -= atrPcts[i - lookback];
+    }
+    const count = Math.min(i + 1, lookback);
+    const atrPctBaseline = atrPctSum / count;
+    const volRatio = atrPctBaseline > 1e-9 ? atrPcts[i] / atrPctBaseline : 1;
+
+    const rvolRaw = volSmas[i] > 1e-9 ? bars[i].volume / volSmas[i] : 1;
+    if (i === 0) {
+      rvolEma = rvolRaw > 0 ? rvolRaw : 1;
+    } else {
+      const safeRaw = rvolRaw > 0 ? rvolRaw : 1;
+      rvolEma = rvolAlpha * safeRaw + (1 - rvolAlpha) * rvolEma;
+    }
+
+    const clampedRvol = clamp(rvolEma, 0.25, 4.0);
+    const clampedVolRatio = clamp(volRatio, 0.25, 4.0);
+    const intensityFactor =
+      Math.pow(clampedRvol, config.volumeWeight) *
+      Math.pow(clampedVolRatio, config.volatilityWeight);
+
+    const rawWindow =
+      config.adaptationDirection === 'contract'
+        ? baseW / Math.max(0.2, intensityFactor)
+        : baseW * Math.max(0.2, intensityFactor);
+
+    const dynamicWindow = Math.round(clamp(rawWindow, minW, maxW));
+
+    barMetrics[i] = {
+      index: i,
+      price: prices[i],
+      tr: trs[i],
+      atr: atrs[i],
+      atrPct: atrPcts[i],
+      atrPctBaseline,
+      volRatio,
+      volSma: volSmas[i],
+      rvolRaw,
+      rvol: rvolEma,
+      intensityFactor,
+      dynamicWindow,
+    };
+  }
+
+  // Precompute causal swing highs & lows (confirmed by swingPivotRight bars, zero lookahead)
+  const swingL = Math.round(clamp(config.swingPivotLeft ?? 5, 2, 20));
+  const swingR = Math.round(clamp(config.swingPivotRight ?? 2, 1, 10));
+  const {highPivots, lowPivots} = computeConfirmedPivots(bars, swingL, swingR);
+  const minSwingSpan = Math.max(swingR + 1, 6);
+  const maxSwingLookback = Math.max(120, maxW * 2);
+
+  // Generate Touch-Break & Backward-Overlap Regression Channels
+  const segments: RegressionSegment[] = [];
+  const holdBars = Math.max(1, config.minHoldBars);
+  let anchorIdx = Math.min(bars.length - 1, Math.max(8, baseW - 1));
+  let prevBreakType: 'upper' | 'lower' | null = null;
+  let segId = 1;
+
+  while (anchorIdx < bars.length) {
+    const metricsAtAnchor = barMetrics[anchorIdx];
+    let W = metricsAtAnchor.dynamicWindow;
+    let fitEnd = anchorIdx;
+    let fitStart = Math.max(0, fitEnd - W + 1);
+    let fit = fitOLS(prices, fitStart, fitEnd);
+
+    const evalFitAt = (
+      idx: number,
+      fs = fitStart,
+      f = fit,
+    ): {center: number; upper: number; lower: number} => {
+      const center = f.slope * (idx - fs) + f.intercept;
+      const band = config.bandMultiplier * f.stdDev;
+      return {
+        center,
+        upper: center + band,
+        lower: center - band,
+      };
+    };
+
+    const anchorSrc = prices[anchorIdx];
+    const anchorClose = bars[anchorIdx].close;
+    const isAnchorContained = (
+      ev: {upper: number; lower: number},
+      requireCloseAlso: boolean,
+    ) => {
+      const srcIn = anchorSrc <= ev.upper && anchorSrc >= ev.lower;
+      const closeIn = anchorClose <= ev.upper && anchorClose >= ev.lower;
+      return requireCloseAlso ? srcIn && closeIn : srcIn;
+    };
+
+    let anchorEval = evalFitAt(anchorIdx);
+    let usedSwingAnchor = false;
+
+    if (config.anchorMode === 'swing' && prevBreakType !== null) {
+      // Upper break -> start from most recent confirmed swing low (valley)
+      // Lower break -> start from most recent confirmed swing high (peak)
+      const pivotList = prevBreakType === 'upper' ? lowPivots : highPivots;
+      const minAllowedIdx = Math.max(0, anchorIdx - maxSwingLookback);
+      const preferredMaxIdx = anchorIdx - (minSwingSpan - 1);
+      const closestMaxIdx = anchorIdx - Math.max(swingR, 2);
+
+      const pickContainedPivot = (requireCloseAlso: boolean): boolean => {
+        // Prefer pivots at least minSwingSpan bars back
+        for (let k = pivotList.length - 1; k >= 0; k--) {
+          const p = pivotList[k];
+          if (p < minAllowedIdx) break;
+          if (p <= preferredMaxIdx) {
+            const f = fitOLS(prices, p, fitEnd);
+            const ev = evalFitAt(anchorIdx, p, f);
+            if (isAnchorContained(ev, requireCloseAlso)) {
+              fitStart = p;
+              W = fitEnd - fitStart + 1;
+              fit = f;
+              anchorEval = ev;
+              return true;
+            }
+          }
+        }
+        // Fallback to closer confirmed pivots (>= 3 bars)
+        for (let k = pivotList.length - 1; k >= 0; k--) {
+          const p = pivotList[k];
+          if (p < minAllowedIdx) break;
+          if (p <= closestMaxIdx && p > preferredMaxIdx) {
+            const f = fitOLS(prices, p, fitEnd);
+            const ev = evalFitAt(anchorIdx, p, f);
+            if (isAnchorContained(ev, requireCloseAlso)) {
+              fitStart = p;
+              W = fitEnd - fitStart + 1;
+              fit = f;
+              anchorEval = ev;
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      usedSwingAnchor = pickContainedPivot(true) || pickContainedPivot(false);
+    }
+
+    // Ensure the new channel is not born already outside its own ±k·σ bands
+    // (which can occur right after a sharp gap/breakout bar when using a wide window).
+    if (!isAnchorContained(anchorEval, true)) {
+      let matched = false;
+      const shrinkStart = Math.min(W - 1, baseW);
+      for (let w = shrinkStart; w >= 3; w--) {
+        const fs = Math.max(0, fitEnd - w + 1);
+        const f = fitOLS(prices, fs, fitEnd);
+        const ev = evalFitAt(anchorIdx, fs, f);
+        if (isAnchorContained(ev, true)) {
+          W = w;
+          fitStart = fs;
+          fit = f;
+          anchorEval = ev;
+          matched = true;
+          usedSwingAnchor = false;
+          break;
+        }
+      }
+      if (!matched && !isAnchorContained(anchorEval, false)) {
+        for (let w = shrinkStart; w >= 3; w--) {
+          const fs = Math.max(0, fitEnd - w + 1);
+          const f = fitOLS(prices, fs, fitEnd);
+          const ev = evalFitAt(anchorIdx, fs, f);
+          if (isAnchorContained(ev, false)) {
+            W = w;
+            fitStart = fs;
+            fit = f;
+            anchorEval = ev;
+            usedSwingAnchor = false;
+            break;
+          }
+        }
+      }
+    }
+
+    const anchorSlope = fit.slope;
+    const backwardBars = usedSwingAnchor
+      ? W
+      : Math.max(4, Math.round(W * config.backwardRatio));
+    const drawStart = usedSwingAnchor
+      ? fitStart
+      : Math.max(0, fitEnd - backwardBars + 1);
+
+    const prevSeg = segments.length > 0 ? segments[segments.length - 1] : null;
+    const overlapBars = prevSeg ? Math.max(0, prevSeg.endIdx - drawStart + 1) : 0;
+
+    let endIdx = bars.length - 1;
+    let touchType: SegmentTouchType = 'active';
+    let touchPrice: number | null = null;
+
+    const anchorHighCheck =
+      config.touchSource === 'wick' ? bars[anchorIdx].high : bars[anchorIdx].close;
+    const anchorLowCheck =
+      config.touchSource === 'wick' ? bars[anchorIdx].low : bars[anchorIdx].close;
+    let wasInsideUpper = anchorLowCheck < anchorEval.upper;
+    let wasInsideLower = anchorHighCheck > anchorEval.lower;
+
+    for (let t = anchorIdx + 1; t < bars.length; t++) {
+      let ev = evalFitAt(t);
+      const evPrev = evalFitAt(t - 1);
+
+      const highCheck = config.touchSource === 'wick' ? bars[t].high : bars[t].close;
+      const lowCheck = config.touchSource === 'wick' ? bars[t].low : bars[t].close;
+      const prevHighCheck =
+        config.touchSource === 'wick' ? bars[t - 1].high : bars[t - 1].close;
+      const prevLowCheck =
+        config.touchSource === 'wick' ? bars[t - 1].low : bars[t - 1].close;
+
+      // Genuine band contact on bar t OR clean gap breakout across the band from bar t-1
+      const physUpper = lowCheck <= ev.upper && highCheck >= ev.upper;
+      const physLower = lowCheck <= ev.lower && highCheck >= ev.lower;
+      const crossUpper = prevLowCheck <= evPrev.upper && lowCheck > ev.upper;
+      const crossLower = prevHighCheck >= evPrev.lower && highCheck < ev.lower;
+
+      if (lowCheck < ev.upper) wasInsideUpper = true;
+      if (highCheck > ev.lower) wasInsideLower = true;
+
+      if (t - anchorIdx < holdBars) {
+        continue;
+      }
+
+      const rawHitUpper =
+        physUpper || crossUpper || (wasInsideUpper && highCheck >= ev.upper);
+      const rawHitLower =
+        physLower || crossLower || (wasInsideLower && lowCheck <= ev.lower);
+
+      if (config.breakRule === 'counter_trend') {
+        if (fit.slope > 0) {
+          if (rawHitLower) {
+            touchType = 'lower';
+            touchPrice = lowCheck;
+            endIdx = t;
+            break;
+          }
+          if (rawHitUpper || highCheck >= ev.upper) {
+            // Upward channel breaks upper band -> keep existing channel & extend fit through bar t
+            fitEnd = t;
+            fit = fitOLS(prices, fitStart, fitEnd);
+            ev = evalFitAt(t);
+            if (lowCheck < ev.upper) wasInsideUpper = true;
+            if (highCheck > ev.lower) wasInsideLower = true;
+          }
+          continue;
+        }
+        if (fit.slope < 0) {
+          if (rawHitUpper) {
+            touchType = 'upper';
+            touchPrice = highCheck;
+            endIdx = t;
+            break;
+          }
+          if (rawHitLower || lowCheck <= ev.lower) {
+            // Downward channel breaks lower band -> keep existing channel & extend fit through bar t
+            fitEnd = t;
+            fit = fitOLS(prices, fitStart, fitEnd);
+            ev = evalFitAt(t);
+            if (lowCheck < ev.upper) wasInsideUpper = true;
+            if (highCheck > ev.lower) wasInsideLower = true;
+          }
+          continue;
+        }
+      }
+
+      if (rawHitUpper || rawHitLower) {
+        if (rawHitUpper && rawHitLower) {
+          const upperExcess = highCheck - ev.upper;
+          const lowerExcess = ev.lower - lowCheck;
+          touchType = upperExcess >= lowerExcess ? 'upper' : 'lower';
+        } else {
+          touchType = rawHitUpper ? 'upper' : 'lower';
+        }
+        touchPrice = touchType === 'upper' ? highCheck : lowCheck;
+        endIdx = t;
+        break;
+      }
+    }
+
+    const {slope, intercept, stdDev, rSquared} = fit;
+
+    segments.push({
+      id: segId,
+      anchorIdx,
+      fitStart,
+      fitEnd,
+      drawStart,
+      endIdx,
+      windowUsed: W,
+      backwardBars,
+      overlapBars,
+      forwardBars: endIdx - anchorIdx,
+      anchorSlope,
+      slope,
+      intercept,
+      stdDev,
+      rSquared,
+      bandMultiplier: config.bandMultiplier,
+      touchType,
+      touchPrice,
+      rvolAtAnchor: metricsAtAnchor.rvol,
+      volRatioAtAnchor: metricsAtAnchor.volRatio,
+      colorIndex: (segId - 1) % 5,
+    });
+
+    if (touchType === 'active' || endIdx >= bars.length - 1) {
+      break;
+    }
+
+    // Cut at endIdx and re-anchor at endIdx (next segment steps backward to swing pivot or dynamic window)
+    prevBreakType = touchType;
+    anchorIdx = endIdx;
+    segId++;
+  }
+
+  const totalSegments = segments.length;
+  const upperTouches = segments.filter((s) => s.touchType === 'upper').length;
+  const lowerTouches = segments.filter((s) => s.touchType === 'lower').length;
+
+  const avgWindow =
+    totalSegments > 0
+      ? segments.reduce((acc, s) => acc + s.windowUsed, 0) / totalSegments
+      : 0;
+  const minWindowUsed =
+    totalSegments > 0 ? Math.min(...segments.map((s) => s.windowUsed)) : 0;
+  const maxWindowUsed =
+    totalSegments > 0 ? Math.max(...segments.map((s) => s.windowUsed)) : 0;
+  const avgForwardDuration =
+    totalSegments > 0
+      ? segments.reduce((acc, s) => acc + s.forwardBars, 0) / totalSegments
+      : 0;
+  const overlapSegments = segments.slice(1);
+  const avgOverlapBars =
+    overlapSegments.length > 0
+      ? overlapSegments.reduce((acc, s) => acc + s.overlapBars, 0) / overlapSegments.length
+      : 0;
+  const avgRSquared =
+    totalSegments > 0
+      ? segments.reduce((acc, s) => acc + s.rSquared, 0) / totalSegments
+      : 0;
+
+  return {
+    barMetrics,
+    segments,
+    summary: {
+      totalSegments,
+      upperTouches,
+      lowerTouches,
+      avgWindow,
+      minWindowUsed,
+      maxWindowUsed,
+      avgForwardDuration,
+      avgOverlapBars,
+      avgRSquared,
+    },
+  };
+}
+```
+
+### `src/utils/backtestEngine.ts`
+```typescript
+import type {OHLCVBar, RegressionSegment} from './regressionEngine';
+
+export type PositionMode = 'long_short' | 'long_only';
+export type ExecutionTiming = 'anchor_close' | 'next_open';
+
+export interface BacktestConfig {
+  positionMode: PositionMode;
+  executionTiming: ExecutionTiming;
+  feePct: number; // one-way fee + slippage in % (e.g. 0.05 means 0.05%)
+  cashAnnualYieldPct: number; // optional annualized yield while holding Cash (default 0%)
+  startDate: string; // YYYY-MM-DD or '' for earliest
+  endDate: string; // YYYY-MM-DD or '' for latest
+}
+
+export const DEFAULT_BACKTEST_CONFIG: BacktestConfig = {
+  positionMode: 'long_short',
+  executionTiming: 'anchor_close',
+  feePct: 0.05,
+  cashAnnualYieldPct: 0,
+  startDate: '',
+  endDate: '',
+};
+
+export type TradeDirection = 'LONG' | 'SHORT';
+
+export interface StrategySignal {
+  barIdx: number;
+  time: number;
+  dateLabel: string;
+  action: TradeDirection | 'FLAT';
+  segmentId: number;
+  slope: number;
+  price: number;
+}
+
+export interface BacktestTrade {
+  id: number;
+  direction: TradeDirection;
+  entryIdx: number;
+  exitIdx: number;
+  entryDate: string;
+  exitDate: string;
+  entryPrice: number;
+  exitPrice: number;
+  entrySegmentId: number;
+  exitSegmentId: number | null;
+  entrySlope: number;
+  holdBars: number;
+  grossReturnPct: number;
+  netReturnPct: number;
+  equityAfterPct: number; // cumulative return % after this trade
+  status: 'CLOSED' | 'OPEN';
+}
+
+export interface EquityPoint {
+  index: number;
+  time: number;
+  dateLabel: string;
+  strategyPct: number;
+  benchmarkPct: number;
+  drawdownPct: number;
+  position: TradeDirection | 'FLAT';
+}
+
+export interface BacktestSummary {
+  totalReturnPct: number;
+  benchmarkReturnPct: number;
+  alphaPct: number;
+  cagrPct: number;
+  mddPct: number;
+  sharpeRatio: number;
+  winRatePct: number;
+  profitFactor: number;
+  totalTrades: number;
+  longTrades: number;
+  shortTrades: number;
+  avgTradeReturnPct: number;
+  avgHoldBars: number;
+  cashHoldBars: number;
+  cashHoldRatioPct: number;
+  currentPosition: TradeDirection | 'FLAT';
+  actualStartDate: string;
+  actualEndDate: string;
+  testedBars: number;
+}
+
+export interface BacktestResult {
+  signals: StrategySignal[];
+  trades: BacktestTrade[];
+  equityCurve: EquityPoint[];
+  summary: BacktestSummary;
+}
+
+export function runSlopeBacktest(
+  bars: OHLCVBar[],
+  segments: RegressionSegment[],
+  config: BacktestConfig,
+  interval = '1d',
+): BacktestResult {
+  const emptyResult: BacktestResult = {
+    signals: [],
+    trades: [],
+    equityCurve: [],
+    summary: {
+      totalReturnPct: 0,
+      benchmarkReturnPct: 0,
+      alphaPct: 0,
+      cagrPct: 0,
+      mddPct: 0,
+      sharpeRatio: 0,
+      winRatePct: 0,
+      profitFactor: 0,
+      totalTrades: 0,
+      longTrades: 0,
+      shortTrades: 0,
+      avgTradeReturnPct: 0,
+      avgHoldBars: 0,
+      cashHoldBars: 0,
+      cashHoldRatioPct: 0,
+      currentPosition: 'FLAT',
+      actualStartDate: bars[0]?.dateLabel.slice(0, 10) ?? '',
+      actualEndDate: bars[bars.length - 1]?.dateLabel.slice(0, 10) ?? '',
+      testedBars: 0,
+    },
+  };
+
+  if (bars.length < 2 || segments.length === 0) {
+    return emptyResult;
+  }
+
+  // Resolve requested [startDate .. endDate] indices
+  let rangeStartIdx = 0;
+  let rangeEndIdx = bars.length - 1;
+
+  if (config.startDate) {
+    const foundStart = bars.findIndex(
+      (b) => b.dateLabel.slice(0, 10) >= config.startDate,
+    );
+    if (foundStart === -1) {
+      return emptyResult;
+    }
+    rangeStartIdx = foundStart;
+  }
+
+  if (config.endDate) {
+    let foundEnd = -1;
+    for (let i = bars.length - 1; i >= 0; i--) {
+      if (bars[i].dateLabel.slice(0, 10) <= config.endDate) {
+        foundEnd = i;
+        break;
+      }
+    }
+    if (foundEnd === -1 || foundEnd <= rangeStartIdx) {
+      return emptyResult;
+    }
+    rangeEndIdx = foundEnd;
+  }
+
+  if (rangeEndIdx - rangeStartIdx < 1) {
+    return emptyResult;
+  }
+
+  const feeRate = Math.max(0, config.feePct) / 100;
+  const signals: StrategySignal[] = [];
+  const signalAtBar = new Map<number, StrategySignal>();
+
+  const desiredForSlope = (
+    slope: number,
+    fallback: TradeDirection | 'FLAT',
+  ): TradeDirection | 'FLAT' => {
+    if (slope > 0) return 'LONG';
+    if (slope < 0) return config.positionMode === 'long_short' ? 'SHORT' : 'FLAT';
+    return fallback;
+  };
+
+  let prevDesired: TradeDirection | 'FLAT' = 'FLAT';
+
+  // If user selected a test start date after segment #1's anchor, adopt the latest active segment's regime at rangeStartIdx
+  let activeAtRangeStart: RegressionSegment | undefined;
+  for (let s = segments.length - 1; s >= 0; s--) {
+    if (segments[s].anchorIdx <= rangeStartIdx && segments[s].endIdx >= rangeStartIdx) {
+      activeAtRangeStart = segments[s];
+      break;
+    }
+  }
+  if (activeAtRangeStart && activeAtRangeStart.anchorIdx < rangeStartIdx) {
+    const startSlope = activeAtRangeStart.anchorSlope;
+    const initialDesired = desiredForSlope(startSlope, 'FLAT');
+    if (initialDesired !== 'FLAT') {
+      const execPrice =
+        config.executionTiming === 'anchor_close'
+          ? bars[rangeStartIdx].close
+          : bars[rangeStartIdx].open;
+      const initSig: StrategySignal = {
+        barIdx: rangeStartIdx,
+        time: bars[rangeStartIdx].time,
+        dateLabel: bars[rangeStartIdx].dateLabel,
+        action: initialDesired,
+        segmentId: activeAtRangeStart.id,
+        slope: startSlope,
+        price: execPrice,
+      };
+      signals.push(initSig);
+      signalAtBar.set(rangeStartIdx, initSig);
+      prevDesired = initialDesired;
+    }
+  }
+
+  for (const seg of segments) {
+    const execIdx =
+      config.executionTiming === 'anchor_close'
+        ? seg.anchorIdx
+        : seg.anchorIdx + 1;
+
+    if (execIdx < rangeStartIdx || execIdx > rangeEndIdx) {
+      continue;
+    }
+
+    const entrySlope = seg.anchorSlope;
+    const desired = desiredForSlope(entrySlope, prevDesired);
+    if (desired === prevDesired) {
+      continue;
+    }
+
+    const execPrice =
+      config.executionTiming === 'anchor_close'
+        ? bars[execIdx].close
+        : bars[execIdx].open;
+
+    const sig: StrategySignal = {
+      barIdx: execIdx,
+      time: bars[execIdx].time,
+      dateLabel: bars[execIdx].dateLabel,
+      action: desired,
+      segmentId: seg.id,
+      slope: entrySlope,
+      price: execPrice,
+    };
+
+    if (signalAtBar.has(execIdx)) {
+      const idx = signals.findIndex((s) => s.barIdx === execIdx);
+      if (idx >= 0) signals[idx] = sig;
+    } else {
+      signals.push(sig);
+    }
+    signalAtBar.set(execIdx, sig);
+    prevDesired = desired;
+  }
+
+  const actualStartDate = bars[rangeStartIdx].dateLabel.slice(0, 10);
+  const actualEndDate = bars[rangeEndIdx].dateLabel.slice(0, 10);
+  const testedBars = rangeEndIdx - rangeStartIdx + 1;
+
+  if (signals.length === 0) {
+    const benchBase = bars[rangeStartIdx].close;
+    const eq: EquityPoint[] = [];
+    for (let i = rangeStartIdx; i <= rangeEndIdx; i++) {
+      eq.push({
+        index: i,
+        time: bars[i].time,
+        dateLabel: bars[i].dateLabel,
+        strategyPct: 0,
+        benchmarkPct:
+          benchBase > 0 ? ((bars[i].close - benchBase) / benchBase) * 100 : 0,
+        drawdownPct: 0,
+        position: 'FLAT',
+      });
+    }
+    return {
+      ...emptyResult,
+      equityCurve: eq,
+      summary: {
+        ...emptyResult.summary,
+        benchmarkReturnPct: eq[eq.length - 1]?.benchmarkPct ?? 0,
+        alphaPct: -(eq[eq.length - 1]?.benchmarkPct ?? 0),
+        actualStartDate,
+        actualEndDate,
+        testedBars,
+        cashHoldBars: testedBars,
+        cashHoldRatioPct: 100,
+      },
+    };
+  }
+
+  const firstEntryIdx = signals[0].barIdx;
+  const benchmarkBasePrice =
+    config.executionTiming === 'anchor_close'
+      ? bars[rangeStartIdx].close
+      : bars[rangeStartIdx].open;
+
+  let equity = 1.0;
+  let peakEquity = 1.0;
+  let maxDrawdown = 0;
+
+  let activePos: TradeDirection | 'FLAT' = 'FLAT';
+  let openTrade: {
+    id: number;
+    direction: TradeDirection;
+    entryIdx: number;
+    entryDate: string;
+    entryPrice: number;
+    entrySegmentId: number;
+    entrySlope: number;
+    entryEquityBeforeFee: number;
+  } | null = null;
+
+  const trades: BacktestTrade[] = [];
+  const equityCurve: EquityPoint[] = [];
+  const barReturns: number[] = [];
+  let tradeCounter = 1;
+
+  const periodsPerYear =
+    interval === '1wk'
+      ? 52
+      : interval === '1mo'
+        ? 12
+        : interval === '60m'
+          ? 252 * 6.5
+          : 252;
+  const cashRatePerBar =
+    Math.max(0, config.cashAnnualYieldPct || 0) / 100 / periodsPerYear;
+  let cashHoldBars = 0;
+
+  for (let i = rangeStartIdx; i <= rangeEndIdx; i++) {
+    const bar = bars[i];
+    const prevEquity = equity;
+    const benchmarkPct =
+      benchmarkBasePrice > 0
+        ? ((bar.close - benchmarkBasePrice) / benchmarkBasePrice) * 100
+        : 0;
+
+    if (i < firstEntryIdx) {
+      cashHoldBars++;
+      if (i > rangeStartIdx && cashRatePerBar > 0) {
+        equity = equity * (1 + cashRatePerBar);
+      }
+      equityCurve.push({
+        index: i,
+        time: bar.time,
+        dateLabel: bar.dateLabel,
+        strategyPct: (equity - 1) * 100,
+        benchmarkPct,
+        drawdownPct: 0,
+        position: 'FLAT',
+      });
+      continue;
+    }
+
+    const sig = signalAtBar.get(i);
+
+    if (config.executionTiming === 'anchor_close') {
+      if (i > firstEntryIdx) {
+        if (activePos !== 'FLAT') {
+          const prevClose = bars[i - 1].close;
+          const r =
+            prevClose > 0
+              ? activePos === 'LONG'
+                ? (bar.close - prevClose) / prevClose
+                : (prevClose - bar.close) / prevClose
+              : 0;
+          equity = Math.max(0.0001, equity * (1 + r));
+        } else {
+          cashHoldBars++;
+          if (cashRatePerBar > 0) {
+            equity = equity * (1 + cashRatePerBar);
+          }
+        }
+      }
+
+      if (sig) {
+        if (openTrade && activePos !== 'FLAT') {
+          equity = Math.max(0.0001, equity * (1 - feeRate));
+          const grossRet =
+            openTrade.direction === 'LONG'
+              ? (sig.price - openTrade.entryPrice) / openTrade.entryPrice
+              : (openTrade.entryPrice - sig.price) / openTrade.entryPrice;
+          const netRet = (1 + grossRet) * Math.pow(1 - feeRate, 2) - 1;
+          trades.push({
+            id: openTrade.id,
+            direction: openTrade.direction,
+            entryIdx: openTrade.entryIdx,
+            exitIdx: i,
+            entryDate: openTrade.entryDate,
+            exitDate: bar.dateLabel,
+            entryPrice: openTrade.entryPrice,
+            exitPrice: sig.price,
+            entrySegmentId: openTrade.entrySegmentId,
+            exitSegmentId: sig.segmentId,
+            entrySlope: openTrade.entrySlope,
+            holdBars: Math.max(1, i - openTrade.entryIdx),
+            grossReturnPct: grossRet * 100,
+            netReturnPct: netRet * 100,
+            equityAfterPct: (equity - 1) * 100,
+            status: 'CLOSED',
+          });
+          openTrade = null;
+        }
+
+        if (sig.action !== 'FLAT') {
+          equity = Math.max(0.0001, equity * (1 - feeRate));
+          openTrade = {
+            id: tradeCounter++,
+            direction: sig.action,
+            entryIdx: i,
+            entryDate: bar.dateLabel,
+            entryPrice: sig.price,
+            entrySegmentId: sig.segmentId,
+            entrySlope: sig.slope,
+            entryEquityBeforeFee: equity,
+          };
+          activePos = sig.action;
+        } else {
+          activePos = 'FLAT';
+        }
+      }
+    } else {
+      // next_open execution
+      if (i > firstEntryIdx && activePos !== 'FLAT') {
+        const prevClose = bars[i - 1].close;
+        const gapRet =
+          prevClose > 0
+            ? activePos === 'LONG'
+              ? (bar.open - prevClose) / prevClose
+              : (prevClose - bar.open) / prevClose
+            : 0;
+        equity = Math.max(0.0001, equity * (1 + gapRet));
+      }
+
+      if (sig) {
+        if (openTrade && activePos !== 'FLAT') {
+          equity = Math.max(0.0001, equity * (1 - feeRate));
+          const grossRet =
+            openTrade.direction === 'LONG'
+              ? (sig.price - openTrade.entryPrice) / openTrade.entryPrice
+              : (openTrade.entryPrice - sig.price) / openTrade.entryPrice;
+          const netRet = (1 + grossRet) * Math.pow(1 - feeRate, 2) - 1;
+          trades.push({
+            id: openTrade.id,
+            direction: openTrade.direction,
+            entryIdx: openTrade.entryIdx,
+            exitIdx: i,
+            entryDate: openTrade.entryDate,
+            exitDate: bar.dateLabel,
+            entryPrice: openTrade.entryPrice,
+            exitPrice: sig.price,
+            entrySegmentId: openTrade.entrySegmentId,
+            exitSegmentId: sig.segmentId,
+            entrySlope: openTrade.entrySlope,
+            holdBars: Math.max(1, i - openTrade.entryIdx),
+            grossReturnPct: grossRet * 100,
+            netReturnPct: netRet * 100,
+            equityAfterPct: (equity - 1) * 100,
+            status: 'CLOSED',
+          });
+          openTrade = null;
+        }
+
+        if (sig.action !== 'FLAT') {
+          equity = Math.max(0.0001, equity * (1 - feeRate));
+          openTrade = {
+            id: tradeCounter++,
+            direction: sig.action,
+            entryIdx: i,
+            entryDate: bar.dateLabel,
+            entryPrice: sig.price,
+            entrySegmentId: sig.segmentId,
+            entrySlope: sig.slope,
+            entryEquityBeforeFee: equity,
+          };
+          activePos = sig.action;
+        } else {
+          activePos = 'FLAT';
+        }
+      }
+
+      if (activePos !== 'FLAT' && bar.open > 0) {
+        const intraRet =
+          activePos === 'LONG'
+            ? (bar.close - bar.open) / bar.open
+            : (bar.open - bar.close) / bar.open;
+        equity = Math.max(0.0001, equity * (1 + intraRet));
+      } else if (activePos === 'FLAT' && i > firstEntryIdx) {
+        cashHoldBars++;
+        if (cashRatePerBar > 0) {
+          equity = equity * (1 + cashRatePerBar);
+        }
+      }
+    }
+
+    if (i > rangeStartIdx && prevEquity > 0) {
+      barReturns.push((equity - prevEquity) / prevEquity);
+    }
+
+    if (equity > peakEquity) {
+      peakEquity = equity;
+    }
+    const ddPct = peakEquity > 0 ? ((equity - peakEquity) / peakEquity) * 100 : 0;
+    if (ddPct < maxDrawdown) {
+      maxDrawdown = ddPct;
+    }
+
+    equityCurve.push({
+      index: i,
+      time: bar.time,
+      dateLabel: bar.dateLabel,
+      strategyPct: (equity - 1) * 100,
+      benchmarkPct,
+      drawdownPct: ddPct,
+      position: activePos,
+    });
+  }
+
+  // Mark-to-market open position at rangeEndIdx
+  if (openTrade && activePos !== 'FLAT') {
+    const lastBar = bars[rangeEndIdx];
+    const grossRet =
+      openTrade.direction === 'LONG'
+        ? (lastBar.close - openTrade.entryPrice) / openTrade.entryPrice
+        : (openTrade.entryPrice - lastBar.close) / openTrade.entryPrice;
+    const netRet = (1 + grossRet) * (1 - feeRate) - 1;
+    trades.push({
+      id: openTrade.id,
+      direction: openTrade.direction,
+      entryIdx: openTrade.entryIdx,
+      exitIdx: rangeEndIdx,
+      entryDate: openTrade.entryDate,
+      exitDate: lastBar.dateLabel,
+      entryPrice: openTrade.entryPrice,
+      exitPrice: lastBar.close,
+      entrySegmentId: openTrade.entrySegmentId,
+      exitSegmentId: null,
+      entrySlope: openTrade.entrySlope,
+      holdBars: Math.max(1, rangeEndIdx - openTrade.entryIdx),
+      grossReturnPct: grossRet * 100,
+      netReturnPct: netRet * 100,
+      equityAfterPct: (equity - 1) * 100,
+      status: rangeEndIdx === bars.length - 1 ? 'OPEN' : 'CLOSED',
+    });
+  }
+
+  const lastPoint = equityCurve[equityCurve.length - 1];
+  const totalReturnPct = lastPoint ? lastPoint.strategyPct : 0;
+  const benchmarkReturnPct = lastPoint ? lastPoint.benchmarkPct : 0;
+  const alphaPct = totalReturnPct - benchmarkReturnPct;
+
+  const elapsedYears = Math.max(
+    1 / 365.25,
+    (bars[rangeEndIdx].time - bars[rangeStartIdx].time) / (86400 * 365.25),
+  );
+  const cagrPct =
+    equity > 0 ? (Math.pow(equity, 1 / elapsedYears) - 1) * 100 : -100;
+
+  let sharpeRatio = 0;
+  if (barReturns.length > 2) {
+    const mean = barReturns.reduce((a, b) => a + b, 0) / barReturns.length;
+    const variance =
+      barReturns.reduce((acc, r) => acc + (r - mean) * (r - mean), 0) /
+      (barReturns.length - 1);
+    const std = Math.sqrt(variance);
+    if (std > 1e-12) {
+      sharpeRatio = (mean / std) * Math.sqrt(periodsPerYear);
+    }
+  }
+
+  const totalTrades = trades.length;
+  const wins = trades.filter((t) => t.netReturnPct > 0);
+  const losses = trades.filter((t) => t.netReturnPct < 0);
+  const winRatePct = totalTrades > 0 ? (wins.length / totalTrades) * 100 : 0;
+
+  const grossWins = wins.reduce((acc, t) => acc + t.netReturnPct, 0);
+  const grossLosses = Math.abs(losses.reduce((acc, t) => acc + t.netReturnPct, 0));
+  const profitFactor =
+    grossLosses > 1e-9 ? grossWins / grossLosses : grossWins > 0 ? 99.9 : 0;
+
+  const longTrades = trades.filter((t) => t.direction === 'LONG').length;
+  const shortTrades = trades.filter((t) => t.direction === 'SHORT').length;
+  const avgTradeReturnPct =
+    totalTrades > 0
+      ? trades.reduce((acc, t) => acc + t.netReturnPct, 0) / totalTrades
+      : 0;
+  const avgHoldBars =
+    totalTrades > 0
+      ? trades.reduce((acc, t) => acc + t.holdBars, 0) / totalTrades
+      : 0;
+  const activeSpanBars = Math.max(1, testedBars - 1);
+  const cashHoldRatioPct = Math.min(100, (cashHoldBars / activeSpanBars) * 100);
+
+  return {
+    signals,
+    trades,
+    equityCurve,
+    summary: {
+      totalReturnPct,
+      benchmarkReturnPct,
+      alphaPct,
+      cagrPct,
+      mddPct: maxDrawdown,
+      sharpeRatio,
+      winRatePct,
+      profitFactor,
+      totalTrades,
+      longTrades,
+      shortTrades,
+      avgTradeReturnPct,
+      avgHoldBars,
+      cashHoldBars,
+      cashHoldRatioPct,
+      currentPosition: activePos,
+      actualStartDate,
+      actualEndDate,
+      testedBars,
+    },
+  };
+}
+```

@@ -1,0 +1,6 @@
+{
+  "name": "DynRegress",
+  "description": "동적 선형회귀 채널 오버레이 및 기울기 전략 백테스트 분석 시스템",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
