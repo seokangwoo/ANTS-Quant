@@ -6,7 +6,7 @@ import express, {
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {handleApiRequest} from './src/api/marketApi';
+import {handleApiRequest} from './src/api/marketApi.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,7 +16,12 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 async function toWebRequest(req: ExpressRequest): Promise<Request> {
   const host = req.headers.host || `localhost:${PORT}`;
-  const url = new URL(req.originalUrl, `http://${host}`);
+  let url: URL;
+  try {
+    url = new URL(req.originalUrl, `http://${host}`);
+  } catch {
+    url = new URL(req.originalUrl || '/', `http://localhost:${PORT}`);
+  }
 
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
