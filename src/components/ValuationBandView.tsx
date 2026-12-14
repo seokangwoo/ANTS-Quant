@@ -27,6 +27,7 @@ import {
   getCandleColors,
   type CandlePaletteMode,
 } from '../utils/formatters';
+import {getAppThemeSpec, type AppThemeId} from '../utils/themes';
 
 interface ValuationBandViewProps {
   symbol: string;
@@ -34,6 +35,7 @@ interface ValuationBandViewProps {
   currency: string;
   bars: OHLCVBar[];
   isDark: boolean;
+  themeId?: AppThemeId;
   candlePalette: CandlePaletteMode;
 }
 
@@ -73,6 +75,7 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
   currency,
   bars,
   isDark,
+  themeId,
   candlePalette,
 }) => {
   const [indicator, setIndicator] = useState<ValuationIndicator>('PER');
@@ -212,27 +215,54 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
       chartApiRef.current = null;
     }
 
+    const resolvedThemeId: AppThemeId = themeId ?? (isDark ? 'dark' : 'light');
+    const isCustomTheme = resolvedThemeId !== 'dark' && resolvedThemeId !== 'light';
+    const spec = getAppThemeSpec(resolvedThemeId);
+
     const chart = createChart(el, {
       width: el.clientWidth,
       height: chartHeight,
       layout: {
-        background: {type: ColorType.Solid, color: isDark ? '#0D1219' : '#FFFFFF'},
-        textColor: isDark ? '#94A3B8' : '#475569',
+        background: {
+          type: ColorType.Solid,
+          color: isCustomTheme ? spec.surface : isDark ? '#0D1219' : '#FFFFFF',
+        },
+        textColor: isCustomTheme ? spec.text : isDark ? '#94A3B8' : '#475569',
         fontFamily: '"JetBrains Mono", "Noto Sans KR", monospace',
         fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
-        horzLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
+        vertLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
+        horzLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         minimumWidth: viewportTier === 'mobile' ? 70 : 108,
         mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         minBarSpacing: 0.05,
       },
     });
@@ -245,6 +275,7 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
       .map(([ymd, bar]) => ({ymd: ymd as Time, bar}));
 
     const pal = getCandleColors(candlePalette);
+    const useThemeCandles = isCustomTheme && spec.chartUp && spec.chartDown;
     const effCur = fundamentals?.currency || currency;
     const priceFmt = {
       type: 'price' as const,
@@ -257,11 +288,13 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
       const cs = chart.addSeries(
         CandlestickSeries,
         {
-          upColor: pal.upColor,
-          downColor: pal.downColor,
-          borderVisible: false,
-          wickUpColor: pal.upColor,
-          wickDownColor: pal.downColor,
+          upColor: useThemeCandles ? spec.chartUp : pal.upColor,
+          downColor: useThemeCandles ? spec.chartDown : pal.downColor,
+          borderVisible: resolvedThemeId === 'ebook' || resolvedThemeId === 'pda',
+          borderUpColor: spec.chartWick ?? pal.upColor,
+          borderDownColor: spec.chartWick ?? pal.downColor,
+          wickUpColor: useThemeCandles ? (spec.chartWick ?? spec.chartUp) : pal.upColor,
+          wickDownColor: useThemeCandles ? (spec.chartWick ?? spec.chartDown) : pal.downColor,
           priceFormat: priceFmt,
         },
         0,
@@ -279,7 +312,7 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
       const ps = chart.addSeries(
         LineSeries,
         {
-          color: isDark ? '#F8FAFC' : '#0F172A',
+          color: isCustomTheme ? spec.text : isDark ? '#F8FAFC' : '#0F172A',
           lineWidth: 2,
           priceFormat: priceFmt,
           title: '주가',
@@ -418,7 +451,11 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
       panes[1].setStretchFactor(0.34);
       panes[1].priceScale('left').applyOptions({
         visible: true,
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
       });
     }
 
@@ -439,7 +476,7 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
       chart.remove();
       chartApiRef.current = null;
     };
-  }, [bandResult, effectiveBars, isDark, candlePalette, priceType, logScale, fundamentals, currency, chartHeight, viewportTier]);
+  }, [bandResult, effectiveBars, isDark, themeId, candlePalette, priceType, logScale, fundamentals, currency, chartHeight, viewportTier]);
 
   const s = bandResult?.summary;
   const effCurrency = fundamentals?.currency || currency;
@@ -650,7 +687,7 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
 
       {/* 5-Column KPI Summary Strip */}
       {!loading && fundamentals && !fundamentals.isEtfOrIndex && s && (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-px border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-200 dark:bg-slate-800 overflow-hidden">
+        <div className="qa-kpi-grid grid grid-cols-2 lg:grid-cols-5 gap-px border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-200 dark:bg-slate-800 overflow-hidden">
           <div className="px-3.5 sm:px-4 py-3 bg-white dark:bg-[#0D1219]">
             <div className="text-[11px] text-slate-500">현재 주가 · 평가 구간</div>
             <div className="text-base font-mono font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">

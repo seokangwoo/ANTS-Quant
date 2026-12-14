@@ -88,3 +88,311 @@ input[type="range"].quant-slider::-moz-range-thumb {
   background: #3b82f6;
   border-color: #0b0f14;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Custom Display Themes (inspired by trading.antsinvest.workers.dev)          */
+/* -------------------------------------------------------------------------- */
+
+#crt-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background:
+    linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.12) 50%),
+    linear-gradient(90deg, rgba(255, 0, 0, 0.025), rgba(0, 255, 0, 0.01), rgba(0, 255, 0, 0.025));
+  z-index: 9999;
+  pointer-events: none;
+  background-size: 100% 2px, 3px 100%;
+}
+
+html[data-theme="crt"] #crt-overlay {
+  display: block;
+}
+
+html[data-theme="crt"] {
+  --qa-bg: #0d0208;
+  --qa-surface: #041409;
+  --qa-surface-alt: #082010;
+  --qa-surface-hover: #0d2e17;
+  --qa-text: #00ff41;
+  --qa-text-muted: #00b830;
+  --qa-border: rgba(0, 255, 65, 0.45);
+  --qa-accent: #00ff41;
+  --qa-accent-fg: #0d0208;
+  --qa-up: #00ff41;
+  --qa-down: #00aa2b;
+  --qa-font: "IBM Plex Mono", "Noto Sans KR", monospace;
+  --qa-brand-font: "IBM Plex Mono", "Noto Sans KR", monospace;
+}
+
+html[data-theme="win95"] {
+  --qa-bg: #008080;
+  --qa-surface: #c0c0c0;
+  --qa-surface-alt: #d4d0c8;
+  --qa-surface-hover: #b4b4b4;
+  --qa-text: #000000;
+  --qa-text-muted: #222222;
+  --qa-border: #808080;
+  --qa-accent: #000080;
+  --qa-accent-fg: #ffffff;
+  --qa-up: #008000;
+  --qa-down: #800000;
+  --qa-font: "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+  --qa-brand-font: "Noto Sans KR", sans-serif;
+}
+
+html[data-theme="synthwave"] {
+  --qa-bg: #2b0633;
+  --qa-surface: #23052b;
+  --qa-surface-alt: #340a40;
+  --qa-surface-hover: #440e54;
+  --qa-text: #ff7aff;
+  --qa-text-muted: #df9be0;
+  --qa-border: rgba(0, 255, 255, 0.55);
+  --qa-accent: #00ffff;
+  --qa-accent-fg: #1b0322;
+  --qa-up: #00ffff;
+  --qa-down: #ff3df7;
+  --qa-font: "Roboto Mono", "Noto Sans KR", monospace;
+  --qa-brand-font: "Roboto Mono", "Noto Sans KR", monospace;
+}
+
+html[data-theme="ebook"] {
+  --qa-bg: #f8f8f8;
+  --qa-surface: #ffffff;
+  --qa-surface-alt: #efefef;
+  --qa-surface-hover: #e5e5e5;
+  --qa-text: #111111;
+  --qa-text-muted: #4b4b4b;
+  --qa-border: #111111;
+  --qa-accent: #000000;
+  --qa-accent-fg: #ffffff;
+  --qa-up: #000000;
+  --qa-down: #555555;
+  --qa-font: "Lora", "Noto Sans KR", serif;
+  --qa-brand-font: "Lora", "Noto Sans KR", serif;
+}
+
+html[data-theme="pda"] {
+  --qa-bg: #8a9a5b;
+  --qa-surface: #94a86b;
+  --qa-surface-alt: #7c8d50;
+  --qa-surface-hover: #718148;
+  --qa-text: #0b0f05;
+  --qa-text-muted: #1e2611;
+  --qa-border: #111608;
+  --qa-accent: #111608;
+  --qa-accent-fg: #94a86b;
+  --qa-up: #0b0f05;
+  --qa-down: #273014;
+  --qa-font: "IBM Plex Mono", "Noto Sans KR", monospace;
+  --qa-brand-font: "IBM Plex Mono", "Noto Sans KR", monospace;
+}
+
+html[data-theme="bloomberg"] {
+  --qa-bg: #000000;
+  --qa-surface: #070707;
+  --qa-surface-alt: #121212;
+  --qa-surface-hover: #1b1b1b;
+  --qa-text: #ffb900;
+  --qa-text-muted: #cc9400;
+  --qa-border: #333333;
+  --qa-accent: #00ffff;
+  --qa-accent-fg: #000000;
+  --qa-up: #00ff00;
+  --qa-down: #ff3333;
+  --qa-font: "Roboto Mono", "Noto Sans KR", monospace;
+  --qa-brand-font: "Roboto Mono", "Noto Sans KR", monospace;
+}
+
+html[data-theme="pixel"] {
+  --qa-bg: #1a1a2e;
+  --qa-surface: #16213e;
+  --qa-surface-alt: #0f3460;
+  --qa-surface-hover: #1c4980;
+  --qa-text: #ffff00;
+  --qa-text-muted: #dbdb5c;
+  --qa-border: #ffff00;
+  --qa-accent: #00ffff;
+  --qa-accent-fg: #0f3460;
+  --qa-up: #00ff00;
+  --qa-down: #ff4444;
+  --qa-font: "IBM Plex Mono", "Noto Sans KR", monospace;
+  --qa-brand-font: "Press Start 2P", "IBM Plex Mono", monospace;
+}
+
+/* Scoped overrides strictly for the 7 retro/editorial display themes */
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]),
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) body {
+  background-color: var(--qa-bg);
+  color: var(--qa-text);
+  font-family: var(--qa-font);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) .qa-app-shell {
+  background-color: var(--qa-bg);
+  color: var(--qa-text);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(header, nav, aside, footer, section, table, input, select, textarea, .qa-surface) {
+  border-color: var(--qa-border);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(header, footer, aside, section, [class*="bg-white"], [class*="bg-[#0D1219]"], [class*="bg-[#0E131A]"], [class*="bg-[#11161D]"], [class*="bg-[#151C25]"]) {
+  background-color: var(--qa-surface);
+  border-color: var(--qa-border);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is([class*="bg-slate-50"], [class*="bg-slate-100"], [class*="bg-slate-200"], [class*="bg-[#0B0F14]"]) {
+  background-color: var(--qa-surface-alt);
+  border-color: var(--qa-border);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) .qa-kpi-grid {
+  background-color: var(--qa-border);
+  border-color: var(--qa-border);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(thead, thead tr, tbody tr, [class*="divide-slate-"], [class*="border-slate-"]) {
+  border-color: var(--qa-border);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(h1, h2, h3, strong, th, [class*="text-slate-900"], [class*="text-slate-800"], [class*="text-slate-700"], [class*="text-slate-100"], [class*="text-slate-200"], [class*="text-slate-300"], .dark\:text-white) {
+  color: var(--qa-text);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is([class*="text-slate-600"], [class*="text-slate-500"], [class*="text-slate-400"]) {
+  color: var(--qa-text-muted);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(button.bg-blue-600, [class*="bg-blue-600"], [class*="bg-[#1B2430]"], [data-qa-active="true"]) {
+  background-color: var(--qa-accent);
+  border-color: var(--qa-accent);
+  color: var(--qa-accent-fg);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(button.bg-blue-600 *, [class*="bg-blue-600"] *, [class*="bg-[#1B2430]"] *, [data-qa-active="true"] *) {
+  color: var(--qa-accent-fg);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is([class*="text-blue-600"], [class*="text-blue-400"], [class*="text-sky-600"], [class*="text-sky-400"]) {
+  color: var(--qa-accent);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is([class*="border-blue-500"]) {
+  border-color: var(--qa-accent);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is([class*="text-emerald-600"], [class*="text-emerald-400"]) {
+  color: var(--qa-up);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is([class*="text-red-500"], [class*="text-red-600"], [class*="text-red-400"], [class*="text-rose-600"], [class*="text-rose-400"]) {
+  color: var(--qa-down);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) :is(input, select) {
+  background-color: var(--qa-surface-alt);
+  color: var(--qa-text);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) .qa-brand {
+  font-family: var(--qa-brand-font);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) input[type="range"].quant-slider {
+  background: var(--qa-border);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) input[type="range"].quant-slider::-webkit-slider-thumb {
+  background: var(--qa-accent);
+  border-color: var(--qa-surface);
+}
+
+/* Windows 95 crisp 3D bevel aesthetic */
+html[data-theme="win95"] :is(header, footer, aside, section, [class*="rounded-lg"], [class*="rounded-md"], button, input, select) {
+  border-radius: 0px;
+}
+
+html[data-theme="win95"] :is(section, aside, .qa-kpi-grid, [class*="border-slate-200"][class*="rounded-lg"]) {
+  border-width: 2px;
+  border-style: solid;
+  border-color: #dfdfdf #808080 #808080 #dfdfdf;
+}
+
+/* Synthwave glow accents */
+html[data-theme="synthwave"] :is(section, [class*="border-slate-200"][class*="rounded-lg"]) {
+  box-shadow: 0 0 12px rgba(0, 255, 255, 0.14);
+}
+
+html[data-theme="synthwave"] :is(.qa-brand, h1) {
+  text-shadow: 0 0 10px rgba(255, 0, 255, 0.65);
+}
+
+/* Pixel arcade hard drop shadow & brand display */
+html[data-theme="pixel"] :is(section, aside, [class*="rounded-lg"]) {
+  border-radius: 0px;
+  border-width: 2px;
+  box-shadow: 4px 4px 0 #000000;
+}
+
+html[data-theme="pixel"] .qa-brand {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+html[data-theme="pixel"] .qa-theme-btn {
+  font-family: "Press Start 2P", monospace;
+  font-size: 9px;
+}
+
+/* Theme switcher buttons at the bottom */
+.qa-theme-btn {
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  background: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+html[data-theme="dark"] .qa-theme-btn,
+html:not([data-theme]) .qa-theme-btn {
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #94a3b8;
+}
+
+html[data-theme="dark"] .qa-theme-btn:hover,
+html[data-theme="dark"] .qa-theme-btn[aria-pressed="true"],
+html:not([data-theme]) .qa-theme-btn:hover,
+html:not([data-theme]) .qa-theme-btn[aria-pressed="true"] {
+  background: #e2e8f0;
+  border-color: #e2e8f0;
+  color: #0b0f14;
+}
+
+html[data-theme="light"] .qa-theme-btn {
+  border-color: rgba(15, 23, 42, 0.25);
+  color: #475569;
+}
+
+html[data-theme="light"] .qa-theme-btn:hover,
+html[data-theme="light"] .qa-theme-btn[aria-pressed="true"] {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) .qa-theme-btn {
+  border-color: var(--qa-text);
+  color: var(--qa-text);
+}
+
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) .qa-theme-btn:hover,
+html[data-theme]:not([data-theme="dark"]):not([data-theme="light"]) .qa-theme-btn[aria-pressed="true"] {
+  background: var(--qa-text);
+  color: var(--qa-bg);
+}

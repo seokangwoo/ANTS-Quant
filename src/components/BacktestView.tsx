@@ -2,6 +2,7 @@ import React, {useMemo, useState} from 'react';
 import {ArrowUpRight} from 'lucide-react';
 import type {BacktestConfig, BacktestResult} from '../utils/backtestEngine';
 import {formatInt, formatPct, formatPrice} from '../utils/formatters';
+import type {AppThemeId} from '../utils/themes';
 import {EquityChart} from './EquityChart';
 
 interface BacktestViewProps {
@@ -10,6 +11,7 @@ interface BacktestViewProps {
   interval: string;
   currency: string;
   isDark: boolean;
+  themeId?: AppThemeId;
   onJumpToSegment: (segmentId: number) => void;
 }
 
@@ -19,6 +21,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
   interval,
   currency,
   isDark,
+  themeId,
   onJumpToSegment,
 }) => {
   const [dirFilter, setDirFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
@@ -84,7 +87,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
       </div>
 
       {/* Primary KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-px border border-slate-200 dark:border-slate-800/80 rounded-lg bg-slate-200 dark:bg-slate-800/80 overflow-hidden">
+      <div className="qa-kpi-grid grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-px border border-slate-200 dark:border-slate-800/80 rounded-lg bg-slate-200 dark:bg-slate-800/80 overflow-hidden">
         {[
           {
             label: '전략 누적',
@@ -145,7 +148,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
       </div>
 
       {/* Synchronized Equity & Drawdown TradingView Chart */}
-      <EquityChart equityCurve={btResult.equityCurve} interval={interval} isDark={isDark} />
+      <EquityChart equityCurve={btResult.equityCurve} interval={interval} isDark={isDark} themeId={themeId} />
 
       {/* Long / Short / Cash Attribution Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

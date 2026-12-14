@@ -13,11 +13,13 @@ import {
 } from 'lightweight-charts';
 import type {EquityPoint} from '../utils/backtestEngine';
 import {formatPct} from '../utils/formatters';
+import {getAppThemeSpec, type AppThemeId} from '../utils/themes';
 
 interface EquityChartProps {
   equityCurve: EquityPoint[];
   interval: string;
   isDark: boolean;
+  themeId?: AppThemeId;
 }
 
 function toChartTime(pt: EquityPoint, interval: string): Time {
@@ -31,6 +33,7 @@ export const EquityChart: React.FC<EquityChartProps> = ({
   equityCurve,
   interval,
   isDark,
+  themeId,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -52,25 +55,52 @@ export const EquityChart: React.FC<EquityChartProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
+    const resolvedThemeId: AppThemeId = themeId ?? (isDark ? 'dark' : 'light');
+    const isCustomTheme = resolvedThemeId !== 'dark' && resolvedThemeId !== 'light';
+    const spec = getAppThemeSpec(resolvedThemeId);
+
     const chart = createChart(el, {
       width: el.clientWidth,
       height: chartHeight,
       layout: {
-        background: {type: ColorType.Solid, color: isDark ? '#0D1219' : '#FFFFFF'},
-        textColor: isDark ? '#94A3B8' : '#475569',
+        background: {
+          type: ColorType.Solid,
+          color: isCustomTheme ? spec.surface : isDark ? '#0D1219' : '#FFFFFF',
+        },
+        textColor: isCustomTheme ? spec.text : isDark ? '#94A3B8' : '#475569',
         fontFamily: '"JetBrains Mono", monospace',
         fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
-        horzLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
+        vertLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
+        horzLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         timeVisible: interval === '60m',
       },
     });
@@ -137,28 +167,61 @@ export const EquityChart: React.FC<EquityChartProps> = ({
     const chart = chartRef.current;
     if (!chart) return;
 
+    const resolvedThemeId: AppThemeId = themeId ?? (isDark ? 'dark' : 'light');
+    const isCustomTheme = resolvedThemeId !== 'dark' && resolvedThemeId !== 'light';
+    const spec = getAppThemeSpec(resolvedThemeId);
+
     chart.applyOptions({
       height: chartHeight,
       layout: {
-        background: {type: ColorType.Solid, color: isDark ? '#0D1219' : '#FFFFFF'},
-        textColor: isDark ? '#94A3B8' : '#475569',
+        background: {
+          type: ColorType.Solid,
+          color: isCustomTheme ? spec.surface : isDark ? '#0D1219' : '#FFFFFF',
+        },
+        textColor: isCustomTheme ? spec.text : isDark ? '#94A3B8' : '#475569',
       },
       grid: {
-        vertLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
-        horzLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
+        vertLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
+        horzLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
       },
       rightPriceScale: {
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         mode: logMode ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
       },
       timeScale: {
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         timeVisible: interval === '60m',
       },
+    });
+
+    stratSeriesRef.current?.applyOptions({
+      lineColor: isCustomTheme ? spec.accent : '#3b82f6',
     });
 
     const panes = chart.panes();
     if (panes[0]) panes[0].setStretchFactor(0.72);
     if (panes[1]) panes[1].setStretchFactor(0.28);
-  }, [isDark, logMode, interval, chartHeight]);
+  }, [isDark, themeId, logMode, interval, chartHeight]);
 
   useEffect(() => {
     const chart = chartRef.current;

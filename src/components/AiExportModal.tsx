@@ -236,7 +236,7 @@ export const AiExportModal: React.FC<AiExportModalProps> = ({
               onClick={() =>
                 triggerDownload(
                   outputText,
-                  `DynRegress_${displayCode}.${format === 'markdown' ? 'md' : 'json'}`,
+                  `QuantitativeAnalysis_${displayCode}.${format === 'markdown' ? 'md' : 'json'}`,
                   format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
                 )
               }
@@ -250,7 +250,7 @@ export const AiExportModal: React.FC<AiExportModalProps> = ({
               onClick={() =>
                 triggerDownload(
                   buildMetricsCsv(bars, regResult),
-                  `DynRegress_${displayCode}_metrics.csv`,
+                  `QuantitativeAnalysis_${displayCode}_metrics.csv`,
                   'text/csv;charset=utf-8',
                 )
               }

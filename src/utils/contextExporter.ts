@@ -76,7 +76,7 @@ export function buildAnalysisContextMarkdown(input: ContextExportInput): string 
   } = input;
 
   if (bars.length === 0) {
-    return `# DynRegress 분석 컨텍스트 (${name} · ${displayCode})\n\n데이터가 없습니다.`;
+    return `# Quantitative Analysis 분석 컨텍스트 (${name} · ${displayCode})\n\n데이터가 없습니다.`;
   }
 
   const lastIdx = bars.length - 1;
@@ -135,9 +135,9 @@ export function buildAnalysisContextMarkdown(input: ContextExportInput): string 
   const actualBarsExported = Math.min(bars.length, recentBarsCount);
 
   const sections = [
-    `# DynRegress 분석 컨텍스트 (${name} · ${displayCode})`,
+    `# Quantitative Analysis 분석 컨텍스트 (${name} · ${displayCode})`,
     '',
-    '> 동적 선형회귀 채널 오버레이 및 기울기 전략 백테스트 시스템(DynRegress)에서 추출한 분석 스냅샷입니다.',
+    '> 동적 선형회귀 채널 오버레이 및 기울기 전략 백테스트 시스템(Quantitative Analysis)에서 추출한 분석 스냅샷입니다.',
     '',
     '## 1. 종목 및 현재 채널 스냅샷',
     `- **종목 / 티커**: ${name} (${displayCode})`,

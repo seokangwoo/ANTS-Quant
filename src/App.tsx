@@ -34,11 +34,14 @@ import {KrMarketScannerView} from './components/KrMarketScannerView';
 import {SegmentsView} from './components/SegmentsView';
 import {BacktestView} from './components/BacktestView';
 import {FormulaView} from './components/FormulaView';
+import {ThemeFooter} from './components/ThemeFooter';
+import {APP_THEMES, isValidAppTheme, type AppThemeId} from './utils/themes';
 
 const STORAGE_KEY = 'dynregress:prefs:v2';
 
 interface PersistedPrefs {
   isDark?: boolean;
+  theme?: AppThemeId;
   candlePalette?: CandlePaletteMode;
   range?: string;
   interval?: string;
@@ -70,7 +73,11 @@ const DEFAULT_SYMBOL: SymbolSearchItem = {
 export default function App() {
   const saved = useMemo(() => loadPrefs(), []);
 
-  const [isDark, setIsDark] = useState<boolean>(saved.isDark ?? true);
+  const [theme, setTheme] = useState<AppThemeId>(() => {
+    if (isValidAppTheme(saved.theme)) return saved.theme;
+    return saved.isDark === false ? 'light' : 'dark';
+  });
+  const isDark = APP_THEMES[theme].isDarkSurface;
   const [candlePalette, setCandlePalette] = useState<CandlePaletteMode>(
     saved.candlePalette ?? 'kr',
   );
@@ -107,18 +114,20 @@ export default function App() {
     null,
   );
 
-  // Sync Tailwind dark class
+  // Sync Tailwind dark class and custom theme attribute
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.theme = theme;
     if (isDark) root.classList.add('dark');
     else root.classList.remove('dark');
-  }, [isDark]);
+  }, [theme, isDark]);
 
   // Persist user preferences in localStorage
   useEffect(() => {
     try {
       const payload: PersistedPrefs = {
         isDark,
+        theme,
         candlePalette,
         range,
         interval,
@@ -131,7 +140,7 @@ export default function App() {
     } catch {
       // ignore quota errors
     }
-  }, [isDark, candlePalette, range, interval, regConfig, btConfig, display, symbolMeta]);
+  }, [isDark, theme, candlePalette, range, interval, regConfig, btConfig, display, symbolMeta]);
 
   // Responsive desktop/mobile sidebar sync
   useEffect(() => {
@@ -321,7 +330,8 @@ export default function App() {
   }, [activeTab]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
+    <div className="qa-app-shell min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
+      <div id="crt-overlay" aria-hidden="true" />
       <Header activeTab={activeTab} onSelectTab={setActiveTab} />
 
       <SymbolSearchBar
@@ -337,7 +347,7 @@ export default function App() {
         onSelectSymbol={handleSelectSymbol}
         onRangeChange={handleRangeChange}
         onIntervalChange={handleIntervalChange}
-        onToggleTheme={() => setIsDark((d) => !d)}
+        onToggleTheme={() => setTheme((cur) => (APP_THEMES[cur].isDarkSurface ? 'light' : 'dark'))}
         onToggleCandlePalette={() =>
           setCandlePalette((p) => (p === 'kr' ? 'us' : 'kr'))
         }
@@ -399,7 +409,7 @@ export default function App() {
           {activeTab === 'chart' && (
             <div className="space-y-4">
               {/* 6-Column Primary KPI Strip */}
-              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px border border-slate-200 dark:border-slate-800/80 rounded-lg bg-slate-200 dark:bg-slate-800/80 overflow-hidden">
+              <div className="qa-kpi-grid grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px border border-slate-200 dark:border-slate-800/80 rounded-lg bg-slate-200 dark:bg-slate-800/80 overflow-hidden">
                 <div className="px-3 sm:px-3.5 py-2.5 sm:py-3 bg-white dark:bg-[#0E131A]">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     최신 종가 ({maxDate.slice(5) || '—'})
@@ -529,6 +539,7 @@ export default function App() {
                   interval={interval}
                   currency={symbolMeta.currency}
                   isDark={isDark}
+                  themeId={theme}
                   candlePalette={candlePalette}
                   regConfig={regConfig}
                   regResult={regResult}
@@ -677,6 +688,7 @@ export default function App() {
               currency={symbolMeta.currency}
               bars={bars}
               isDark={isDark}
+              themeId={theme}
               candlePalette={candlePalette}
             />
           )}
@@ -709,6 +721,7 @@ export default function App() {
               interval={interval}
               currency={symbolMeta.currency}
               isDark={isDark}
+              themeId={theme}
               onJumpToSegment={handleJumpToSegment}
             />
           )}
@@ -773,6 +786,8 @@ export default function App() {
           </div>
         )}
       </div>
+
+      <ThemeFooter theme={theme} onSelectTheme={setTheme} />
     </div>
   );
 }

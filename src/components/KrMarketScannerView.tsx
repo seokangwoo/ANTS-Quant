@@ -115,7 +115,7 @@ interface KrMarketScannerViewProps {
 
 type SignalFilter = 'ALL' | 'LONG' | 'SHORT' | 'ALPHA' | 'UNDERVALUED' | 'REG_LOW';
 
-const SCAN_CHUNK_SIZE = 60;
+const SCAN_CHUNK_SIZE = 8;
 
 const SCAN_SORT_OPTIONS: ReadonlyArray<{
   key: ScannerSortField;
@@ -209,49 +209,92 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
     const reqId = ++listReqIdRef.current;
     setListLoading(true);
     setErrorMsg(null);
+    const refreshFlag = refresh ? '1' : '0';
     try {
-      const endpoint =
-        targetRegion === 'US'
-          ? `/api/us-market-list?refresh=${refresh ? '1' : '0'}`
-          : `/api/kr-market-list?refresh=${refresh ? '1' : '0'}`;
-      const resp = await fetch(endpoint);
-      if (!resp.ok) throw new Error('시장 목록 응답 오류');
-      if (reqId !== listReqIdRef.current) return;
-
       if (targetRegion === 'KR') {
-        const data = (await resp.json()) as {items?: RawKrMarketItem[]};
+        const [kospiResp, kosdaqResp] = await Promise.all([
+          fetch(`/api/kr-market-list?market=KOSPI&refresh=${refreshFlag}`),
+          fetch(`/api/kr-market-list?market=KOSDAQ&refresh=${refreshFlag}`),
+        ]);
+        if (!kospiResp.ok || !kosdaqResp.ok) throw new Error('시장 목록 응답 오류');
+        const [kospiData, kosdaqData] = (await Promise.all([
+          kospiResp.json(),
+          kosdaqResp.json(),
+        ])) as [{items?: RawKrMarketItem[]}, {items?: RawKrMarketItem[]}];
         if (reqId !== listReqIdRef.current) return;
-        const normalized: MarketCandidate[] = (data.items ?? []).map((item) => ({
-          symbol: item.symbol,
-          displayCode: item.symbol,
-          name: item.name,
-          market: item.market,
-          stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
-          closePrice: item.closePrice,
-          changePct: item.changePct,
-          volume: item.volume,
-          tradingValue: item.tradingValueEok,
-          marketCap: item.marketCapEok,
-          tradeStop: item.tradeStop,
-        }));
+
+        const mergedMap = new Map<string, MarketCandidate>();
+        for (const item of [...(kospiData.items ?? []), ...(kosdaqData.items ?? [])]) {
+          if (mergedMap.has(item.symbol)) continue;
+          mergedMap.set(item.symbol, {
+            symbol: item.symbol,
+            displayCode: item.symbol,
+            name: item.name,
+            market: item.market,
+            stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
+            closePrice: item.closePrice,
+            changePct: item.changePct,
+            volume: item.volume,
+            tradingValue: item.tradingValueEok,
+            marketCap: item.marketCapEok,
+            tradeStop: item.tradeStop,
+          });
+        }
+        const normalized = Array.from(mergedMap.values()).sort(
+          (a, b) => b.marketCap - a.marketCap,
+        );
         setMarketList(normalized);
       } else {
-        const data = (await resp.json()) as {items?: RawUsMarketItem[]};
+        const firstResp = await fetch(`/api/us-market-list?part=1&refresh=${refreshFlag}`);
+        if (!firstResp.ok) throw new Error('시장 목록 응답 오류');
+        const firstData = (await firstResp.json()) as {
+          items?: RawUsMarketItem[];
+          totalStockPages?: number;
+          hasMoreParts?: boolean;
+        };
         if (reqId !== listReqIdRef.current) return;
-        const normalized: MarketCandidate[] = (data.items ?? []).map((item) => ({
-          symbol: item.symbol,
-          displayCode: item.displayCode || item.symbol,
-          name: item.name,
-          englishName: item.englishName,
-          market: item.market,
-          stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
-          closePrice: item.closePrice,
-          changePct: item.changePct,
-          volume: item.volume,
-          tradingValue: item.tradingValueMillionUsd,
-          marketCap: item.marketCapMillionUsd,
-          tradeStop: item.tradeStop,
-        }));
+
+        const allRawItems: RawUsMarketItem[] = [...(firstData.items ?? [])];
+        if (firstData.hasMoreParts && firstData.totalStockPages && firstData.totalStockPages > 35) {
+          const totalParts = Math.min(10, Math.ceil(firstData.totalStockPages / 35));
+          const extraCalls: Array<Promise<{items?: RawUsMarketItem[]} | null>> = [];
+          for (let part = 2; part <= totalParts; part++) {
+            extraCalls.push(
+              fetch(`/api/us-market-list?part=${part}&refresh=${refreshFlag}`)
+                .then((r) => (r.ok ? (r.json() as Promise<{items?: RawUsMarketItem[]}>) : null))
+                .catch(() => null),
+            );
+          }
+          const extraPayloads = await Promise.all(extraCalls);
+          if (reqId !== listReqIdRef.current) return;
+          for (const payload of extraPayloads) {
+            if (payload?.items) {
+              allRawItems.push(...payload.items);
+            }
+          }
+        }
+
+        const mergedMap = new Map<string, MarketCandidate>();
+        for (const item of allRawItems) {
+          if (mergedMap.has(item.symbol)) continue;
+          mergedMap.set(item.symbol, {
+            symbol: item.symbol,
+            displayCode: item.displayCode || item.symbol,
+            name: item.name,
+            englishName: item.englishName,
+            market: item.market,
+            stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
+            closePrice: item.closePrice,
+            changePct: item.changePct,
+            volume: item.volume,
+            tradingValue: item.tradingValueMillionUsd,
+            marketCap: item.marketCapMillionUsd,
+            tradeStop: item.tradeStop,
+          });
+        }
+        const normalized = Array.from(mergedMap.values()).sort(
+          (a, b) => b.marketCap - a.marketCap,
+        );
         setMarketList(normalized);
       }
     } catch {

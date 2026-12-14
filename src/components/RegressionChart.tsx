@@ -40,6 +40,7 @@ import {
   getCandleColors,
   type CandlePaletteMode,
 } from '../utils/formatters';
+import {getAppThemeSpec, type AppThemeId} from '../utils/themes';
 
 export interface ChartDisplayOptions {
   channelVisibility: 'all' | 'recent15' | 'active';
@@ -70,6 +71,7 @@ interface RegressionChartProps {
   interval: string;
   currency: string;
   isDark: boolean;
+  themeId?: AppThemeId;
   candlePalette: CandlePaletteMode;
   regConfig: RegressionConfig;
   regResult: RegressionResult;
@@ -120,6 +122,7 @@ interface PrimitiveState {
   lowPivots: number[];
   display: ChartDisplayOptions;
   isDark: boolean;
+  labelBg?: string;
   highlightedSegmentId: number | null;
 }
 
@@ -340,7 +343,9 @@ class RegressionChannelsPaneView implements IPrimitivePaneView {
               const tw = ctx.measureText(label).width + 10;
               const lx = Math.max(8, xEnd - tw - 4);
               const ly = Math.max(8, yEndU - 18);
-              ctx.fillStyle = state.isDark ? 'rgba(13, 18, 25, 0.88)' : 'rgba(255,255,255,0.92)';
+              ctx.fillStyle =
+                state.labelBg ??
+                (state.isDark ? 'rgba(13, 18, 25, 0.88)' : 'rgba(255,255,255,0.92)');
               ctx.strokeStyle = pal.stroke;
               ctx.lineWidth = 1;
               ctx.fillRect(lx, ly, tw, 15);
@@ -390,6 +395,7 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
   interval,
   currency,
   isDark,
+  themeId,
   candlePalette,
   regConfig,
   regResult,
@@ -455,31 +461,70 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
+    const resolvedThemeId: AppThemeId = themeId ?? (isDark ? 'dark' : 'light');
+    const isCustomTheme = resolvedThemeId !== 'dark' && resolvedThemeId !== 'light';
+    const spec = getAppThemeSpec(resolvedThemeId);
+
     const chart = createChart(el, {
       width: el.clientWidth,
       height: chartHeight,
       layout: {
-        background: {type: ColorType.Solid, color: isDark ? '#0D1219' : '#FFFFFF'},
-        textColor: isDark ? '#94A3B8' : '#475569',
+        background: {
+          type: ColorType.Solid,
+          color: isCustomTheme ? spec.surface : isDark ? '#0D1219' : '#FFFFFF',
+        },
+        textColor: isCustomTheme ? spec.text : isDark ? '#94A3B8' : '#475569',
         fontFamily: '"JetBrains Mono", "Noto Sans KR", monospace',
         fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
-        horzLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
+        vertLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
+        horzLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: {color: isDark ? 'rgba(148,163,184,0.35)' : 'rgba(15,23,42,0.28)'},
-        horzLine: {color: isDark ? 'rgba(148,163,184,0.35)' : 'rgba(15,23,42,0.28)'},
+        vertLine: {
+          color: isCustomTheme
+            ? spec.accent
+            : isDark
+              ? 'rgba(148,163,184,0.35)'
+              : 'rgba(15,23,42,0.28)',
+        },
+        horzLine: {
+          color: isCustomTheme
+            ? spec.accent
+            : isDark
+              ? 'rgba(148,163,184,0.35)'
+              : 'rgba(15,23,42,0.28)',
+        },
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         minimumWidth: viewportTier === 'mobile' ? 56 : 76,
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         timeVisible: interval === '60m',
         secondsVisible: false,
       },
@@ -504,6 +549,7 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
       lowPivots: [],
       display,
       isDark,
+      labelBg: isCustomTheme ? spec.surface : undefined,
       highlightedSegmentId: null,
     });
     candleSeries.attachPrimitive(primitive);
@@ -604,32 +650,79 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
     if (!chart || !candle) return;
 
     const pal = getCandleColors(candlePalette);
+    const resolvedThemeId: AppThemeId = themeId ?? (isDark ? 'dark' : 'light');
+    const isCustomTheme = resolvedThemeId !== 'dark' && resolvedThemeId !== 'light';
+    const spec = getAppThemeSpec(resolvedThemeId);
+
     chart.applyOptions({
       height: chartHeight,
       layout: {
-        background: {type: ColorType.Solid, color: isDark ? '#0D1219' : '#FFFFFF'},
-        textColor: isDark ? '#94A3B8' : '#475569',
+        background: {
+          type: ColorType.Solid,
+          color: isCustomTheme ? spec.surface : isDark ? '#0D1219' : '#FFFFFF',
+        },
+        textColor: isCustomTheme ? spec.text : isDark ? '#94A3B8' : '#475569',
       },
       grid: {
-        vertLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
-        horzLines: {color: isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'},
+        vertLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
+        horzLines: {
+          color: isCustomTheme
+            ? spec.chartGrid
+            : isDark
+              ? 'rgba(148,163,184,0.07)'
+              : 'rgba(15,23,42,0.05)',
+        },
+      },
+      crosshair: {
+        vertLine: {
+          color: isCustomTheme
+            ? spec.accent
+            : isDark
+              ? 'rgba(148,163,184,0.35)'
+              : 'rgba(15,23,42,0.28)',
+        },
+        horzLine: {
+          color: isCustomTheme
+            ? spec.accent
+            : isDark
+              ? 'rgba(148,163,184,0.35)'
+              : 'rgba(15,23,42,0.28)',
+        },
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         minimumWidth: viewportTier === 'mobile' ? 56 : 76,
         mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
         timeVisible: interval === '60m',
       },
     });
 
+    const useThemeCandles = isCustomTheme && spec.chartUp && spec.chartDown;
     candle.applyOptions({
-      upColor: pal.upColor,
-      downColor: pal.downColor,
-      wickUpColor: pal.wickUpColor,
-      wickDownColor: pal.wickDownColor,
+      upColor: useThemeCandles ? spec.chartUp : pal.upColor,
+      downColor: useThemeCandles ? spec.chartDown : pal.downColor,
+      borderVisible: resolvedThemeId === 'ebook' || resolvedThemeId === 'pda',
+      borderUpColor: spec.chartWick ?? pal.wickUpColor,
+      borderDownColor: spec.chartWick ?? pal.wickDownColor,
+      wickUpColor: useThemeCandles ? (spec.chartWick ?? spec.chartUp) : pal.wickUpColor,
+      wickDownColor: useThemeCandles ? (spec.chartWick ?? spec.chartDown) : pal.wickDownColor,
       priceFormat: {
         type: 'price',
         precision: currency === 'KRW' ? 0 : 2,
@@ -650,10 +743,14 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
       panes[2].setStretchFactor(0.20);
       panes[2].priceScale('left').applyOptions({
         visible: true,
-        borderColor: isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)',
+        borderColor: isCustomTheme
+          ? spec.border
+          : isDark
+            ? 'rgba(148,163,184,0.16)'
+            : 'rgba(15,23,42,0.12)',
       });
     }
-  }, [isDark, candlePalette, logScale, interval, chartHeight, viewportTier, display.showVolumePane, display.showWindowPane]);
+  }, [isDark, themeId, candlePalette, logScale, interval, currency, chartHeight, viewportTier, display.showVolumePane, display.showWindowPane]);
 
   // Feed data & strategy markers
   useEffect(() => {
@@ -768,6 +865,10 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
 
   // Sync primitive state when segments / highlight / theme / display changes
   useEffect(() => {
+    const resolvedThemeId: AppThemeId = themeId ?? (isDark ? 'dark' : 'light');
+    const isCustomTheme = resolvedThemeId !== 'dark' && resolvedThemeId !== 'light';
+    const spec = getAppThemeSpec(resolvedThemeId);
+
     primitiveRef.current?.updateState({
       bars,
       segments: regResult.segments,
@@ -775,9 +876,10 @@ export const RegressionChart: React.FC<RegressionChartProps> = ({
       lowPivots: regResult.lowPivots,
       display,
       isDark,
+      labelBg: isCustomTheme ? spec.surface : undefined,
       highlightedSegmentId,
     });
-  }, [bars, regResult, display, isDark, highlightedSegmentId]);
+  }, [bars, regResult, display, isDark, themeId, highlightedSegmentId]);
 
   // Focus chart window when user jumps to a segment
   useEffect(() => {

@@ -32,9 +32,9 @@ export const Header: React.FC<HeaderProps> = ({activeTab, onSelectTab}) => {
           e.preventDefault();
           onSelectTab('chart');
         }}
-        className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 h-11 sm:h-auto flex items-center"
+        className="qa-brand font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 h-11 sm:h-auto flex items-center"
       >
-        DynRegress
+        Quantitative Analysis
       </a>
 
       {/* Zone 2: 6 single-line nav links */}

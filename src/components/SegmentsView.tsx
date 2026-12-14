@@ -78,7 +78,7 @@ export const SegmentsView: React.FC<SegmentsViewProps> = ({
       </div>
 
       {/* Summary KPI Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px border border-slate-200 dark:border-slate-800/80 rounded-lg bg-slate-200 dark:bg-slate-800/80 overflow-hidden">
+      <div className="qa-kpi-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px border border-slate-200 dark:border-slate-800/80 rounded-lg bg-slate-200 dark:bg-slate-800/80 overflow-hidden">
         {[
           {label: '총 채널 수', value: `${formatInt(s.totalSegments)}개`},
           {label: '상단 / 하단 터치', value: `${s.upperTouches} / ${s.lowerTouches}`},

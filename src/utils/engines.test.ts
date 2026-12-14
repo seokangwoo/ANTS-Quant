@@ -33,6 +33,20 @@ import {
   buildAnalysisContextMarkdown,
 } from './contextExporter';
 import {formatUsdScale} from './formatters';
+import {
+  APP_THEMES,
+  getAppThemeSpec,
+  isValidAppTheme,
+  THEME_ORDER,
+} from './themes';
+import {
+  empiricalMidRankPercentile,
+  handleApiRequest,
+  normalizeSymbolInput,
+  parseKoreanNumber,
+  toYahooTicker,
+} from '../api/marketApi';
+import {onRequest as pagesOnRequest} from '../../functions/api/[[path]]';
 
 function makeSyntheticTrendBars(count: number): OHLCVBar[] {
   const bars: OHLCVBar[] = [];
@@ -473,7 +487,7 @@ test('CSV parser and context exporter handle valid OHLCV data cleanly', () => {
     btResult: bt,
     includeEngineSpec: true,
   });
-  assert.ok(md.includes('# DynRegress 분석 컨텍스트 (삼성전자 · 005930)'));
+  assert.ok(md.includes('# Quantitative Analysis 분석 컨텍스트 (삼성전자 · 005930)'));
   assert.ok(md.includes('## 6. 핵심 엔진 수식 명세'));
 
   const jsonStr = buildAnalysisContextJson({
@@ -770,5 +784,117 @@ test('filterMarketCandidates supports KR + US exchanges, ETF/stock distinction, 
   );
 });
 
+test('themes module defines default dark/light and all 7 retro/editorial themes cleanly', () => {
+  assert.deepEqual(THEME_ORDER, [
+    'dark',
+    'light',
+    'crt',
+    'win95',
+    'synthwave',
+    'ebook',
+    'pda',
+    'bloomberg',
+    'pixel',
+  ]);
+  for (const id of THEME_ORDER) {
+    assert.equal(isValidAppTheme(id), true);
+    const spec = getAppThemeSpec(id);
+    assert.equal(spec.id, id);
+    assert.ok(spec.shortLabel.length > 0);
+    assert.ok(spec.bg.length > 0);
+    assert.ok(spec.text.length > 0);
+  }
+  assert.equal(isValidAppTheme('unknown-theme'), false);
+  assert.equal(APP_THEMES.crt.isDarkSurface, true);
+  assert.equal(APP_THEMES.ebook.isDarkSurface, false);
+  assert.equal(APP_THEMES.win95.isDarkSurface, false);
+  assert.equal(APP_THEMES.bloomberg.isDarkSurface, true);
+});
 
+test('Web-standard marketApi helpers parse numbers, normalize symbols, and compute mid-rank percentiles', () => {
+  assert.equal(parseKoreanNumber('1,234.5원'), 1234.5);
+  assert.equal(parseKoreanNumber('-12.3%'), -12.3);
+  assert.equal(parseKoreanNumber('N/A'), null);
+  assert.equal(parseKoreanNumber('-'), null);
 
+  assert.deepEqual(normalizeSymbolInput('005930.KS'), {
+    queryId: '005930',
+    isDomestic: true,
+    isIndex: false,
+    displayCode: '005930',
+    currency: 'KRW',
+  });
+  assert.deepEqual(normalizeSymbolInput('^KS11'), {
+    queryId: 'KOSPI',
+    isDomestic: true,
+    isIndex: true,
+    displayCode: 'KOSPI',
+    currency: 'KRW',
+  });
+  assert.deepEqual(normalizeSymbolInput('BRKb'), {
+    queryId: 'BRKb',
+    isDomestic: false,
+    isIndex: false,
+    displayCode: 'BRKb',
+    currency: 'USD',
+  });
+  assert.equal(toYahooTicker('BRKb'), 'BRK-B');
+  assert.equal(toYahooTicker('AAPL.O'), 'AAPL');
+  assert.equal(empiricalMidRankPercentile([10, 20, 30, 40], 20), 37.5);
+});
+
+test('handleApiRequest and Cloudflare Pages Function handle health, validation errors, OPTIONS, and 404 without Node APIs', async () => {
+  const healthRes = await handleApiRequest(new Request('https://example.com/api/health'));
+  assert.equal(healthRes.status, 200);
+  assert.deepEqual(await healthRes.json(), {ok: true});
+
+  const invalidOhlcv = await handleApiRequest(
+    new Request('https://example.com/api/ohlcv?symbol=BAD$SYM!'),
+  );
+  assert.equal(invalidOhlcv.status, 400);
+
+  const invalidBatch = await handleApiRequest(
+    new Request('https://example.com/api/batch-ohlcv', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbols: []}),
+    }),
+  );
+  assert.equal(invalidBatch.status, 400);
+
+  const invalidKrVal = await handleApiRequest(
+    new Request('https://example.com/api/batch-kr-valuation', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbols: ['AAPL']}),
+    }),
+  );
+  assert.equal(invalidKrVal.status, 400);
+
+  const unknownRes = await handleApiRequest(new Request('https://example.com/api/nonexistent'));
+  assert.equal(unknownRes.status, 404);
+
+  const emptySearchRes = await handleApiRequest(new Request('https://example.com/api/search'));
+  assert.equal(emptySearchRes.status, 200);
+  const emptySearchBody = (await emptySearchRes.json()) as {results: Array<{symbol: string}>};
+  assert.ok(emptySearchBody.results.some((r) => r.symbol === '005930'));
+
+  const optionsRes = await pagesOnRequest({
+    request: new Request('https://example.com/api/health', {method: 'OPTIONS'}),
+    env: {},
+    params: {path: ['health']},
+    waitUntil: () => {},
+    next: async () => new Response('next'),
+  });
+  assert.equal(optionsRes.status, 204);
+
+  const pagesHealthRes = await pagesOnRequest({
+    request: new Request('https://example.com/api/health'),
+    env: {},
+    params: {path: ['health']},
+    waitUntil: () => {},
+    next: async () => new Response('next'),
+  });
+  assert.equal(pagesHealthRes.status, 200);
+  assert.deepEqual(await pagesHealthRes.json(), {ok: true});
+});
