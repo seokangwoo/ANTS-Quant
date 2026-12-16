@@ -39,7 +39,7 @@ jobs:
           KR_OK=1
           US_OK=1
           npx tsx scripts/generate-snapshot.ts --market=kr --out=snapshot_kr.json || KR_OK=0
-          npx tsx scripts/generate-snapshot.ts --market=us --out=snapshot_us.json --limit=3000 || US_OK=0
+          npx tsx scripts/generate-snapshot.ts --market=us --out=snapshot_us.json || US_OK=0
           echo "KR_OK=${KR_OK}, US_OK=${US_OK}"
           if [ "$KR_OK" -eq 0 ] && [ "$US_OK" -eq 0 ]; then
             echo "Both KR and US snapshot generation failed." >&2
