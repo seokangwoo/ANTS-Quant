@@ -1085,7 +1085,7 @@ test('subrequestSafe caps batch symbols at 15, restricts redundant fetches, and 
   }
 });
 
-test('GET /api/snapshot validates market parameter, handles 200/404/502, and caches in Worker edge cache', async () => {
+test('GET /api/snapshot validates market parameter, handles raw.githubusercontent primary + jsDelivr fallback, and caches in Worker edge cache', async () => {
   const origFetch = globalThis.fetch;
   const origCaches = (globalThis as {caches?: unknown}).caches;
   const edgeStore = new Map<string, Response>();
@@ -1106,7 +1106,8 @@ test('GET /api/snapshot validates market parameter, handles 200/404/502, and cac
     },
   };
 
-  let mockMode: '200' | '404' | '500' | 'throw' = '200';
+  let primaryMode: '200' | '404' | '429' | 'throw' = '200';
+  let fallbackMode: '200' | '404' | '500' | 'throw' = '200';
   const sampleSnapshot = {
     market: 'KR',
     generatedAt: '2026-12-16T07:05:00.000Z',
@@ -1120,9 +1121,11 @@ test('GET /api/snapshot validates market parameter, handles 200/404/502, and cac
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     fetchedCalls.push({url, init});
-    if (mockMode === 'throw') throw new Error('network error');
-    if (mockMode === '404') return new Response('Not Found', {status: 404});
-    if (mockMode === '500') return new Response('Upstream error', {status: 500});
+    const mode = url.includes('cdn.jsdelivr.net') ? fallbackMode : primaryMode;
+    if (mode === 'throw') throw new Error('network error');
+    if (mode === '404') return new Response('Not Found', {status: 404});
+    if (mode === '429') return new Response('Rate Limited', {status: 429});
+    if (mode === '500') return new Response('Upstream error', {status: 500});
     return new Response(JSON.stringify(sampleSnapshot), {
       status: 200,
       headers: {'Content-Type': 'application/json'},
@@ -1137,27 +1140,51 @@ test('GET /api/snapshot validates market parameter, handles 200/404/502, and cac
     assert.equal(badMarket.status, 400);
     assert.equal(fetchedCalls.length, 0);
 
-    // 2. Upstream 404 -> 404 JSON error
-    mockMode = '404';
+    // 2. Primary 404 -> 404 JSON error immediately (does not hit jsDelivr fallback)
+    primaryMode = '404';
     const res404 = await handleApiRequest(new Request('https://example.com/api/snapshot?market=us'));
     assert.equal(res404.status, 404);
     assert.deepEqual(await res404.json(), {error: '스냅샷이 아직 생성되지 않았습니다.'});
+    assert.equal(fetchedCalls.length, 1);
     assert.equal(
       fetchedCalls[0].url,
-      'https://github.com/seokangwoo/ANTS-Quant/releases/download/snapshots/snapshot_us.json',
+      'https://raw.githubusercontent.com/seokangwoo/ANTS-Quant/snapshots/snapshot_us.json',
     );
     assert.equal(fetchedCalls[0].init?.redirect, 'follow');
+    assert.equal(fetchedCalls[0].init?.cache, undefined);
 
-    // 3. Upstream 500 or network throw -> 502
-    mockMode = '500';
+    // 3. Primary 429 -> falls back to cdn.jsdelivr.net and succeeds when fallback is 200
+    primaryMode = '429';
+    fallbackMode = '200';
+    const resFallback200 = await handleApiRequest(
+      new Request('https://example.com/api/snapshot?market=us&refresh=1'),
+    );
+    assert.equal(resFallback200.status, 200);
+    assert.equal(resFallback200.headers.get('Cache-Control'), 'public, max-age=180');
+    assert.equal(fetchedCalls.length, 3);
+    assert.equal(
+      fetchedCalls[1].url,
+      'https://raw.githubusercontent.com/seokangwoo/ANTS-Quant/snapshots/snapshot_us.json',
+    );
+    assert.equal(fetchedCalls[1].init?.cache, 'no-store');
+    assert.equal(
+      fetchedCalls[2].url,
+      'https://cdn.jsdelivr.net/gh/seokangwoo/ANTS-Quant@snapshots/snapshot_us.json',
+    );
+    assert.equal(fetchedCalls[2].init?.cache, 'no-store');
+
+    // 4. Primary 429 + Fallback 500 or throw -> 502
+    primaryMode = '429';
+    fallbackMode = '500';
     const res502a = await handleApiRequest(new Request('https://example.com/api/snapshot?market=kr'));
     assert.equal(res502a.status, 502);
-    mockMode = 'throw';
+    primaryMode = 'throw';
+    fallbackMode = 'throw';
     const res502b = await handleApiRequest(new Request('https://example.com/api/snapshot?market=kr'));
     assert.equal(res502b.status, 502);
 
-    // 4. Upstream 200 (case-insensitive market=KR) -> 200 + Cache-Control + Worker edge cache hit
-    mockMode = '200';
+    // 5. Primary 200 (case-insensitive market=KR) -> 200 + Cache-Control + Worker edge cache hit
+    primaryMode = '200';
     const callsBefore200 = fetchedCalls.length;
     const workerRes1 = await workerEntry.fetch(
       new Request('https://quant.antsinvest.workers.dev/api/snapshot?market=KR'),
@@ -1171,12 +1198,12 @@ test('GET /api/snapshot validates market parameter, handles 200/404/502, and cac
     assert.equal(fetchedCalls.length, callsBefore200 + 1);
     assert.equal(
       fetchedCalls[fetchedCalls.length - 1].url,
-      'https://github.com/seokangwoo/ANTS-Quant/releases/download/snapshots/snapshot_kr.json',
+      'https://raw.githubusercontent.com/seokangwoo/ANTS-Quant/snapshots/snapshot_kr.json',
     );
 
     await Promise.all(pendingWaitUntil);
 
-    // 5. Second identical request hits Worker caches.default -> 0 extra upstream fetches
+    // 6. Second identical request hits Worker caches.default -> 0 extra upstream fetches
     const workerRes2 = await workerEntry.fetch(
       new Request('https://quant.antsinvest.workers.dev/api/snapshot?market=KR'),
       {},

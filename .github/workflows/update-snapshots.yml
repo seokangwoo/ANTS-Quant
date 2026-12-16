@@ -27,38 +27,49 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Generate KR and US market snapshots
         run: |
           KR_OK=1
           US_OK=1
           npx tsx scripts/generate-snapshot.ts --market=kr --out=snapshot_kr.json || KR_OK=0
-          npx tsx scripts/generate-snapshot.ts --market=us --out=snapshot_us.json || US_OK=0
+          npx tsx scripts/generate-snapshot.ts --market=us --out=snapshot_us.json --limit=3000 || US_OK=0
           echo "KR_OK=${KR_OK}, US_OK=${US_OK}"
           if [ "$KR_OK" -eq 0 ] && [ "$US_OK" -eq 0 ]; then
             echo "Both KR and US snapshot generation failed." >&2
             exit 1
           fi
 
-      - name: Publish snapshots to rolling GitHub Release
+      - name: Publish snapshots to orphan snapshots branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          FILES=()
-          [ -f snapshot_kr.json ] && FILES+=("snapshot_kr.json")
-          [ -f snapshot_us.json ] && FILES+=("snapshot_us.json")
-          if [ "${#FILES[@]}" -eq 0 ]; then
-            echo "No snapshot files found to upload." >&2
+          TMP_DIR=$(mktemp -d)
+          if [ ! -f snapshot_kr.json ] && git fetch --depth=1 origin snapshots >/dev/null 2>&1; then
+            git show FETCH_HEAD:snapshot_kr.json > snapshot_kr.json 2>/dev/null || rm -f snapshot_kr.json
+          fi
+          if [ ! -f snapshot_us.json ] && git fetch --depth=1 origin snapshots >/dev/null 2>&1; then
+            git show FETCH_HEAD:snapshot_us.json > snapshot_us.json 2>/dev/null || rm -f snapshot_us.json
+          fi
+
+          [ -f snapshot_kr.json ] && cp snapshot_kr.json "$TMP_DIR/snapshot_kr.json"
+          [ -f snapshot_us.json ] && cp snapshot_us.json "$TMP_DIR/snapshot_us.json"
+
+          if [ ! -f "$TMP_DIR/snapshot_kr.json" ] && [ ! -f "$TMP_DIR/snapshot_us.json" ]; then
+            echo "No snapshot files found to publish." >&2
             exit 1
           fi
-          if gh release view snapshots >/dev/null 2>&1; then
-            gh release upload snapshots "${FILES[@]}" --clobber
-          else
-            gh release create snapshots "${FILES[@]}" \
-              --title "Market Snapshots" \
-              --notes "Automated daily KR/US market scanner snapshots"
-          fi
+
+          cd "$TMP_DIR"
+          git init
+          git checkout --orphan snapshots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git add -A
+          git commit -m "chore: update market snapshots ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+          git push --force origin snapshots
+

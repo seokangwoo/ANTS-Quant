@@ -58,14 +58,29 @@ function parseCliArgs(argv: string[]): CliArgs {
   return {market, outPath: resolvedOut, limit};
 }
 
-async function callApiJson<T>(urlPath: string, init?: RequestInit): Promise<T> {
-  const req = new Request(`http://localhost${urlPath}`, init);
-  const resp = await handleApiRequest(req, {subrequestSafe: false});
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => '');
-    throw new Error(`API ${urlPath} failed with ${resp.status}: ${text.slice(0, 200)}`);
+async function callApiJson<T>(
+  urlPath: string,
+  init?: RequestInit,
+  retryDelaysMs: number[] = [],
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    try {
+      const req = new Request(`http://localhost${urlPath}`, init);
+      const resp = await handleApiRequest(req, {subrequestSafe: false});
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        throw new Error(`API ${urlPath} failed with ${resp.status}: ${text.slice(0, 200)}`);
+      }
+      return (await resp.json()) as T;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retryDelaysMs.length) {
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+      }
+    }
   }
-  return (await resp.json()) as T;
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 async function fetchCandidates(market: MarketRegion): Promise<MarketCandidate[]> {
@@ -117,14 +132,26 @@ async function generateSnapshot(args: CliArgs): Promise<MarketSnapshotPayload> {
         .filter((c) => c.stockEndType !== 'etf')
         .map((c) => c.symbol);
 
-      const ohlcvPayload = await callApiJson<{results: Record<string, OHLCVBar[]>}>(
-        '/api/batch-ohlcv',
-        {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({symbols: allSymbols, range, interval}),
-        },
-      );
+      let ohlcvPayload: {results: Record<string, OHLCVBar[]>};
+      try {
+        ohlcvPayload = await callApiJson<{results: Record<string, OHLCVBar[]>}>(
+          '/api/batch-ohlcv',
+          {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({symbols: allSymbols, range, interval}),
+          },
+          [800, 1600],
+        );
+      } catch (err) {
+        console.warn(
+          `[snapshot:${args.market}] Skipping chunk ${idx + 1}/${chunks.length} after OHLCV retries:`,
+          err instanceof Error ? err.message : err,
+        );
+        rowsByChunk[idx] = [];
+        completed += chunk.length;
+        return [];
+      }
 
       let valMap: Record<string, ValuationPercentileItem> = {};
       if (stockSymbols.length > 0) {
@@ -205,6 +232,7 @@ async function generateSnapshot(args: CliArgs): Promise<MarketSnapshotPayload> {
 async function main() {
   const args = parseCliArgs(process.argv.slice(2));
   await generateSnapshot(args);
+  process.exit(0);
 }
 
 main().catch((err) => {

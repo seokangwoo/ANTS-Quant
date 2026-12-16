@@ -2664,7 +2664,7 @@ export async function handleApiRequest(
     return jsonResponse({ok: true});
   }
 
-  // 0b. Static Market Snapshot Proxy (GitHub Releases rolling 'snapshots' tag)
+  // 0b. Static Market Snapshot Proxy (dedicated orphan 'snapshots' branch via raw.githubusercontent + jsDelivr fallback)
   if (pathname === '/api/snapshot' && method === 'GET') {
     const rawMarket = (url.searchParams.get('market') ?? '').trim().toLowerCase();
     if (rawMarket !== 'kr' && rawMarket !== 'us') {
@@ -2674,37 +2674,61 @@ export async function handleApiRequest(
       );
     }
 
-    const releaseUrl = `https://github.com/seokangwoo/ANTS-Quant/releases/download/snapshots/snapshot_${rawMarket}.json`;
-    try {
-      const upstreamResp = await fetch(releaseUrl, {
-        redirect: 'follow',
-        headers: {
-          'User-Agent': 'ANTS-Quant-Snapshot-Proxy/1.0',
-          Accept: 'application/json',
-        },
-        signal: timeoutSignal(12000),
-      });
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const fileName = `snapshot_${rawMarket}.json`;
+    const primaryUrl = `https://raw.githubusercontent.com/seokangwoo/ANTS-Quant/snapshots/${fileName}`;
+    const fallbackUrl = `https://cdn.jsdelivr.net/gh/seokangwoo/ANTS-Quant@snapshots/${fileName}`;
 
-      if (upstreamResp.status === 404) {
-        return jsonResponse({error: '스냅샷이 아직 생성되지 않았습니다.'}, 404);
-      }
-      if (!upstreamResp.ok) {
-        return jsonResponse(
-          {error: `스냅샷 업스트림 응답 오류 (${upstreamResp.status})`},
-          502,
-        );
-      }
+    const fetchInit: RequestInit = {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'ANTS-Quant-Snapshot-Proxy/1.0',
+        Accept: 'application/json',
+      },
+      ...(forceRefresh ? {cache: 'no-store' as RequestCache} : {}),
+      signal: timeoutSignal(12000),
+    };
 
-      return new Response(upstreamResp.body ?? '', {
+    const toSnapshotResponse = (upstreamResp: Response) =>
+      new Response(upstreamResp.body ?? '', {
         status: 200,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'public, max-age=180',
         },
       });
+
+    let lastStatus: number | null = null;
+    try {
+      const primaryResp = await fetch(primaryUrl, fetchInit);
+      if (primaryResp.ok) {
+        return toSnapshotResponse(primaryResp);
+      }
+      if (primaryResp.status === 404) {
+        return jsonResponse({error: '스냅샷이 아직 생성되지 않았습니다.'}, 404);
+      }
+      lastStatus = primaryResp.status;
+    } catch {
+      // Primary network error -> fall back to jsDelivr CDN
+    }
+
+    try {
+      const fallbackResp = await fetch(fallbackUrl, fetchInit);
+      if (fallbackResp.ok) {
+        return toSnapshotResponse(fallbackResp);
+      }
+      if (fallbackResp.status === 404) {
+        return jsonResponse({error: '스냅샷이 아직 생성되지 않았습니다.'}, 404);
+      }
+      lastStatus = fallbackResp.status;
     } catch {
       return jsonResponse({error: '스냅샷 저장소 연결에 실패했습니다.'}, 502);
     }
+
+    return jsonResponse(
+      {error: `스냅샷 업스트림 응답 오류 (${lastStatus ?? 502})`},
+      502,
+    );
   }
 
   // 1. Naver Finance Search Autocomplete
