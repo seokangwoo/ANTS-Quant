@@ -20,16 +20,22 @@ import {
   BATCH_INTER_CHUNK_DELAY_MS,
   BATCH_MAX_RETRIES,
   BATCH_RETRY_DELAY_MS,
+  buildScannedRow,
   chunkItems,
   computeRegOverlayPercentile,
   DEFAULT_SCAN_CHUNK_SIZE,
   fetchWithRetry,
   filterMarketCandidates,
+  formatSnapshotTimestamp,
   getDefaultScannerSortAsc,
+  isDefaultScannerParams,
+  normalizeKrMarketItems,
+  normalizeUsMarketItems,
   runChunksWithConcurrency,
   sortCandidateRows,
   sortScannedRows,
   type FilterableMarketItem,
+  type MarketCandidate,
   type SortablePreviewLike,
   type SortableScannedLike,
 } from './scannerUtils';
@@ -1078,5 +1084,208 @@ test('subrequestSafe caps batch symbols at 15, restricts redundant fetches, and 
     }
   }
 });
+
+test('GET /api/snapshot validates market parameter, handles 200/404/502, and caches in Worker edge cache', async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as {caches?: unknown}).caches;
+  const edgeStore = new Map<string, Response>();
+  const pendingWaitUntil: Promise<unknown>[] = [];
+  const fetchedCalls: Array<{url: string; init?: RequestInit}> = [];
+
+  (globalThis as {caches?: unknown}).caches = {
+    default: {
+      match: async (req: Request | string) => {
+        const key = typeof req === 'string' ? req : req.url;
+        const hit = edgeStore.get(key);
+        return hit ? hit.clone() : undefined;
+      },
+      put: async (req: Request | string, res: Response) => {
+        const key = typeof req === 'string' ? req : req.url;
+        edgeStore.set(key, res.clone());
+      },
+    },
+  };
+
+  let mockMode: '200' | '404' | '500' | 'throw' = '200';
+  const sampleSnapshot = {
+    market: 'KR',
+    generatedAt: '2026-12-16T07:05:00.000Z',
+    range: '2y',
+    interval: '1d',
+    totalCandidates: 1,
+    count: 1,
+    rows: [],
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    fetchedCalls.push({url, init});
+    if (mockMode === 'throw') throw new Error('network error');
+    if (mockMode === '404') return new Response('Not Found', {status: 404});
+    if (mockMode === '500') return new Response('Upstream error', {status: 500});
+    return new Response(JSON.stringify(sampleSnapshot), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  }) as typeof fetch;
+
+  try {
+    // 1. Invalid or missing market parameter -> 400 with 0 upstream fetches
+    const badMissing = await handleApiRequest(new Request('https://example.com/api/snapshot'));
+    assert.equal(badMissing.status, 400);
+    const badMarket = await handleApiRequest(new Request('https://example.com/api/snapshot?market=jp'));
+    assert.equal(badMarket.status, 400);
+    assert.equal(fetchedCalls.length, 0);
+
+    // 2. Upstream 404 -> 404 JSON error
+    mockMode = '404';
+    const res404 = await handleApiRequest(new Request('https://example.com/api/snapshot?market=us'));
+    assert.equal(res404.status, 404);
+    assert.deepEqual(await res404.json(), {error: '스냅샷이 아직 생성되지 않았습니다.'});
+    assert.equal(
+      fetchedCalls[0].url,
+      'https://github.com/seokangwoo/ANTS-Quant/releases/download/snapshots/snapshot_us.json',
+    );
+    assert.equal(fetchedCalls[0].init?.redirect, 'follow');
+
+    // 3. Upstream 500 or network throw -> 502
+    mockMode = '500';
+    const res502a = await handleApiRequest(new Request('https://example.com/api/snapshot?market=kr'));
+    assert.equal(res502a.status, 502);
+    mockMode = 'throw';
+    const res502b = await handleApiRequest(new Request('https://example.com/api/snapshot?market=kr'));
+    assert.equal(res502b.status, 502);
+
+    // 4. Upstream 200 (case-insensitive market=KR) -> 200 + Cache-Control + Worker edge cache hit
+    mockMode = '200';
+    const callsBefore200 = fetchedCalls.length;
+    const workerRes1 = await workerEntry.fetch(
+      new Request('https://quant.antsinvest.workers.dev/api/snapshot?market=KR'),
+      {},
+      {waitUntil: (p) => pendingWaitUntil.push(p)},
+    );
+    assert.equal(workerRes1.status, 200);
+    assert.equal(workerRes1.headers.get('Content-Type'), 'application/json; charset=utf-8');
+    assert.equal(workerRes1.headers.get('Cache-Control'), 'public, max-age=180');
+    assert.deepEqual(await workerRes1.json(), sampleSnapshot);
+    assert.equal(fetchedCalls.length, callsBefore200 + 1);
+    assert.equal(
+      fetchedCalls[fetchedCalls.length - 1].url,
+      'https://github.com/seokangwoo/ANTS-Quant/releases/download/snapshots/snapshot_kr.json',
+    );
+
+    await Promise.all(pendingWaitUntil);
+
+    // 5. Second identical request hits Worker caches.default -> 0 extra upstream fetches
+    const workerRes2 = await workerEntry.fetch(
+      new Request('https://quant.antsinvest.workers.dev/api/snapshot?market=KR'),
+      {},
+      {waitUntil: (p) => pendingWaitUntil.push(p)},
+    );
+    assert.equal(workerRes2.status, 200);
+    assert.deepEqual(await workerRes2.json(), sampleSnapshot);
+    assert.equal(fetchedCalls.length, callsBefore200 + 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origCaches === undefined) {
+      delete (globalThis as {caches?: unknown}).caches;
+    } else {
+      (globalThis as {caches?: unknown}).caches = origCaches;
+    }
+  }
+});
+
+test('Snapshot shared helpers normalize candidates, detect default params, and build ScannedRow parity', () => {
+  assert.equal(
+    isDefaultScannerParams('2y', '1d', DEFAULT_REGRESSION_CONFIG, DEFAULT_BACKTEST_CONFIG),
+    true,
+  );
+  assert.equal(
+    isDefaultScannerParams('1y', '1d', DEFAULT_REGRESSION_CONFIG, DEFAULT_BACKTEST_CONFIG),
+    false,
+  );
+  assert.equal(
+    isDefaultScannerParams(
+      '2y',
+      '1d',
+      {...DEFAULT_REGRESSION_CONFIG, baseWindow: 50},
+      DEFAULT_BACKTEST_CONFIG,
+    ),
+    false,
+  );
+  assert.equal(
+    isDefaultScannerParams('2y', '1d', DEFAULT_REGRESSION_CONFIG, {
+      ...DEFAULT_BACKTEST_CONFIG,
+      positionMode: 'long_only',
+    }),
+    false,
+  );
+  assert.match(formatSnapshotTimestamp('2026-12-16T07:05:00.000Z'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+  const krNorm = normalizeKrMarketItems([
+    {
+      symbol: '000660',
+      name: 'SK하이닉스',
+      market: 'KOSPI',
+      stockEndType: 'stock',
+      closePrice: 200000,
+      changePct: 1.5,
+      volume: 100000,
+      tradingValueEok: 2000,
+      marketCapEok: 1400000,
+      tradeStop: false,
+    },
+    {
+      symbol: '005930',
+      name: '삼성전자',
+      market: 'KOSPI',
+      stockEndType: 'stock',
+      closePrice: 70000,
+      changePct: 0.5,
+      volume: 200000,
+      tradingValueEok: 3000,
+      marketCapEok: 4000000,
+      tradeStop: false,
+    },
+  ]);
+  assert.deepEqual(
+    krNorm.map((c) => c.symbol),
+    ['005930', '000660'],
+  );
+
+  const usNorm = normalizeUsMarketItems([
+    {
+      symbol: 'SPY',
+      displayCode: 'SPY',
+      name: 'SPDR S&P 500',
+      market: 'AMEX',
+      stockEndType: 'etf',
+      closePrice: 600,
+      changePct: 0.4,
+      volume: 500000,
+      tradingValueMillionUsd: 30000,
+      marketCapMillionUsd: 600000,
+      tradeStop: false,
+    },
+  ]);
+  assert.equal(usNorm[0].stockEndType, 'etf');
+
+  const bars = makeSyntheticTrendBars(80);
+  const candidate: MarketCandidate = krNorm[0];
+  const row = buildScannedRow(
+    candidate,
+    bars,
+    {perPct: 25, perMult: 11.2, pbrPct: 40, pbrMult: 1.3, annualCount: 5, annualSpan: '2021~2025'},
+    DEFAULT_REGRESSION_CONFIG,
+    DEFAULT_BACKTEST_CONFIG,
+    '1d',
+  );
+  assert.ok(row);
+  assert.equal(row.symbol, '005930');
+  assert.equal(row.perPct, 25);
+  assert.ok(row.segmentsCount >= 1);
+  assert.ok(row.regOverlayPct !== null);
+});
+
 
 

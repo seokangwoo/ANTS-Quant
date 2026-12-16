@@ -1,29 +1,37 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ArrowDown, ArrowUp, Globe2, Play, RefreshCw, Square} from 'lucide-react';
 import {
-  computeDynamicRegression,
-  evalSegmentAt,
   type OHLCVBar,
   type RegressionConfig,
 } from '../utils/regressionEngine';
-import {runSlopeBacktest, type BacktestConfig} from '../utils/backtestEngine';
+import {type BacktestConfig} from '../utils/backtestEngine';
 import {
   BATCH_INTER_CHUNK_DELAY_MS,
   BATCH_MAX_RETRIES,
   BATCH_RETRY_DELAY_MS,
+  buildScannedRow,
   chunkItems,
-  computeRegOverlayPercentile,
   DEFAULT_SCAN_CHUNK_SIZE,
   fetchWithRetry,
   filterMarketCandidates,
+  formatSnapshotTimestamp,
   getDefaultScannerSortAsc,
+  isDefaultScannerParams,
+  normalizeKrMarketItems,
+  normalizeUsMarketItems,
   runChunksWithConcurrency,
   sortCandidateRows,
   sortScannedRows,
   type MarketAssetTypeFilter,
+  type MarketCandidate,
   type MarketRegion,
+  type MarketSnapshotPayload,
   type PreviewSortField,
+  type RawKrMarketItem,
+  type RawUsMarketItem,
+  type ScannedRow,
   type ScannerSortField,
+  type ValuationPercentileItem,
 } from '../utils/scannerUtils';
 import {
   formatEokWon,
@@ -37,78 +45,7 @@ import {
 } from '../utils/formatters';
 import type {SymbolSearchItem} from './SymbolSearchBar';
 
-interface MarketCandidate {
-  symbol: string;
-  displayCode: string;
-  name: string;
-  englishName?: string;
-  market: string;
-  stockEndType: 'stock' | 'etf';
-  closePrice: number;
-  changePct: number;
-  volume: number;
-  tradingValue: number; // KR: 억원, US: 백만 USD ($M)
-  marketCap: number; // KR: 억원, US: 백만 USD ($M)
-  tradeStop: boolean;
-}
-
-interface RawKrMarketItem {
-  symbol: string;
-  name: string;
-  market: 'KOSPI' | 'KOSDAQ';
-  stockEndType?: 'stock' | 'etf';
-  closePrice: number;
-  changePct: number;
-  volume: number;
-  tradingValueEok: number;
-  marketCapEok: number;
-  tradeStop: boolean;
-}
-
-interface RawUsMarketItem {
-  symbol: string;
-  displayCode: string;
-  name: string;
-  englishName?: string;
-  market: 'NASDAQ' | 'NYSE' | 'AMEX';
-  stockEndType?: 'stock' | 'etf';
-  closePrice: number;
-  changePct: number;
-  volume: number;
-  tradingValueMillionUsd: number;
-  marketCapMillionUsd: number;
-  tradeStop: boolean;
-}
-
-interface ValuationPercentileItem {
-  perPct: number | null;
-  perMult: number | null;
-  pbrPct: number | null;
-  pbrMult: number | null;
-  annualCount: number;
-  annualSpan: string;
-}
-
-interface ScannedRow extends MarketCandidate {
-  rvol: number;
-  atrPct: number;
-  activeSlopePct: number;
-  activeRSquared: number;
-  position: 'LONG' | 'SHORT' | 'FLAT';
-  totalReturnPct: number;
-  alphaPct: number;
-  winRatePct: number;
-  mddPct: number;
-  segmentsCount: number;
-  perPct: number | null;
-  perMult: number | null;
-  pbrPct: number | null;
-  pbrMult: number | null;
-  annualCount: number;
-  annualSpan: string;
-  regOverlayPct: number | null;
-  bandPosPct: number | null;
-}
+export type {MarketCandidate, MarketSnapshotPayload, ScannedRow};
 
 interface KrMarketScannerViewProps {
   range: string;
@@ -177,9 +114,16 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
   const [region, setRegion] = useState<MarketRegion>('KR');
   const [marketList, setMarketList] = useState<MarketCandidate[]>([]);
   const [listLoading, setListLoading] = useState(false);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [scanLoading, setScanLoading] = useState(false);
   const [scanProgress, setScanProgress] = useState<{done: number; total: number} | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [snapshotMeta, setSnapshotMeta] = useState<{
+    generatedAt: string;
+    market: MarketRegion;
+    count: number;
+  } | null>(null);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
 
   const [marketFilter, setMarketFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<MarketAssetTypeFilter>('ALL');
@@ -188,6 +132,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
   const [excludeHalted, setExcludeHalted] = useState(true);
   const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL');
   const [previewLimit, setPreviewLimit] = useState(100);
+  const [scannedLimit, setScannedLimit] = useState(250);
 
   const [sortBy, setSortBy] = useState<ScannerSortField>('alphaPct');
   const [sortAsc, setSortAsc] = useState(false);
@@ -198,6 +143,18 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
   const [scannedRows, setScannedRows] = useState<ScannedRow[]>([]);
   const scanAbortRef = useRef<AbortController | null>(null);
   const listReqIdRef = useRef(0);
+  const snapshotReqIdRef = useRef(0);
+  const activeListPromiseRef = useRef<Promise<MarketCandidate[]> | null>(null);
+
+  const isDefaultParams = useMemo(
+    () => isDefaultScannerParams(range, interval, regConfig, btConfig),
+    [range, interval, regConfig, btConfig],
+  );
+  const paramSig = useMemo(
+    () => JSON.stringify([range, interval, regConfig, btConfig]),
+    [range, interval, regConfig, btConfig],
+  );
+  const prevParamSigRef = useRef<string | null>(null);
 
   const currency = region === 'US' ? 'USD' : 'KRW';
 
@@ -211,46 +168,37 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
     return formatUsdScale(val, isEtf);
   };
 
-  const loadMarketList = async (targetRegion: MarketRegion, refresh = false) => {
+  const loadMarketList = (
+    targetRegion: MarketRegion,
+    refresh = false,
+  ): Promise<MarketCandidate[]> => {
     const reqId = ++listReqIdRef.current;
     setListLoading(true);
     setErrorMsg(null);
     const refreshFlag = refresh ? '1' : '0';
-    try {
-      if (targetRegion === 'KR') {
-        const [kospiResp, kosdaqResp] = await Promise.all([
-          fetch(`/api/kr-market-list?market=KOSPI&refresh=${refreshFlag}`),
-          fetch(`/api/kr-market-list?market=KOSDAQ&refresh=${refreshFlag}`),
-        ]);
-        if (!kospiResp.ok || !kosdaqResp.ok) throw new Error('시장 목록 응답 오류');
-        const [kospiData, kosdaqData] = (await Promise.all([
-          kospiResp.json(),
-          kosdaqResp.json(),
-        ])) as [{items?: RawKrMarketItem[]}, {items?: RawKrMarketItem[]}];
-        if (reqId !== listReqIdRef.current) return;
 
-        const mergedMap = new Map<string, MarketCandidate>();
-        for (const item of [...(kospiData.items ?? []), ...(kosdaqData.items ?? [])]) {
-          if (mergedMap.has(item.symbol)) continue;
-          mergedMap.set(item.symbol, {
-            symbol: item.symbol,
-            displayCode: item.symbol,
-            name: item.name,
-            market: item.market,
-            stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
-            closePrice: item.closePrice,
-            changePct: item.changePct,
-            volume: item.volume,
-            tradingValue: item.tradingValueEok,
-            marketCap: item.marketCapEok,
-            tradeStop: item.tradeStop,
-          });
+    const task = (async (): Promise<MarketCandidate[]> => {
+      try {
+        if (targetRegion === 'KR') {
+          const [kospiResp, kosdaqResp] = await Promise.all([
+            fetch(`/api/kr-market-list?market=KOSPI&refresh=${refreshFlag}`),
+            fetch(`/api/kr-market-list?market=KOSDAQ&refresh=${refreshFlag}`),
+          ]);
+          if (!kospiResp.ok || !kosdaqResp.ok) throw new Error('시장 목록 응답 오류');
+          const [kospiData, kosdaqData] = (await Promise.all([
+            kospiResp.json(),
+            kosdaqResp.json(),
+          ])) as [{items?: RawKrMarketItem[]}, {items?: RawKrMarketItem[]}];
+          if (reqId !== listReqIdRef.current) return [];
+
+          const normalized = normalizeKrMarketItems([
+            ...(kospiData.items ?? []),
+            ...(kosdaqData.items ?? []),
+          ]);
+          setMarketList(normalized);
+          return normalized;
         }
-        const normalized = Array.from(mergedMap.values()).sort(
-          (a, b) => b.marketCap - a.marketCap,
-        );
-        setMarketList(normalized);
-      } else {
+
         const firstResp = await fetch(`/api/us-market-list?part=1&refresh=${refreshFlag}`);
         if (!firstResp.ok) throw new Error('시장 목록 응답 오류');
         const firstData = (await firstResp.json()) as {
@@ -258,7 +206,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
           totalStockPages?: number;
           hasMoreParts?: boolean;
         };
-        if (reqId !== listReqIdRef.current) return;
+        if (reqId !== listReqIdRef.current) return [];
 
         const allRawItems: RawUsMarketItem[] = [...(firstData.items ?? [])];
         if (firstData.hasMoreParts && firstData.totalStockPages && firstData.totalStockPages > 35) {
@@ -272,7 +220,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
             );
           }
           const extraPayloads = await Promise.all(extraCalls);
-          if (reqId !== listReqIdRef.current) return;
+          if (reqId !== listReqIdRef.current) return [];
           for (const payload of extraPayloads) {
             if (payload?.items) {
               allRawItems.push(...payload.items);
@@ -280,72 +228,26 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
           }
         }
 
-        const mergedMap = new Map<string, MarketCandidate>();
-        for (const item of allRawItems) {
-          if (mergedMap.has(item.symbol)) continue;
-          mergedMap.set(item.symbol, {
-            symbol: item.symbol,
-            displayCode: item.displayCode || item.symbol,
-            name: item.name,
-            englishName: item.englishName,
-            market: item.market,
-            stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
-            closePrice: item.closePrice,
-            changePct: item.changePct,
-            volume: item.volume,
-            tradingValue: item.tradingValueMillionUsd,
-            marketCap: item.marketCapMillionUsd,
-            tradeStop: item.tradeStop,
-          });
-        }
-        const normalized = Array.from(mergedMap.values()).sort(
-          (a, b) => b.marketCap - a.marketCap,
-        );
+        const normalized = normalizeUsMarketItems(allRawItems);
         setMarketList(normalized);
+        return normalized;
+      } catch {
+        if (reqId !== listReqIdRef.current) return [];
+        setErrorMsg(
+          targetRegion === 'US'
+            ? '미국시장(NASDAQ·NYSE·AMEX) 전종목·ETF 목록을 불러오지 못했습니다.'
+            : '코스피·코스닥 전종목·ETF 시세 목록을 불러오지 못했습니다.',
+        );
+        return [];
+      } finally {
+        if (reqId === listReqIdRef.current) {
+          setListLoading(false);
+        }
       }
-    } catch {
-      if (reqId !== listReqIdRef.current) return;
-      setErrorMsg(
-        targetRegion === 'US'
-          ? '미국시장(NASDAQ·NYSE·AMEX) 전종목·ETF 목록을 불러오지 못했습니다.'
-          : '코스피·코스닥 전종목·ETF 시세 목록을 불러오지 못했습니다.',
-      );
-    } finally {
-      if (reqId === listReqIdRef.current) {
-        setListLoading(false);
-      }
-    }
-  };
+    })();
 
-  useEffect(() => {
-    void loadMarketList('KR', false);
-    return () => {
-      scanAbortRef.current?.abort();
-    };
-  }, []);
-
-  const handleRegionSwitch = (nextRegion: MarketRegion) => {
-    if (nextRegion === region) return;
-    scanAbortRef.current?.abort();
-    setScanLoading(false);
-    setScanProgress(null);
-    setScannedRows([]);
-    setMarketList([]);
-    setRegion(nextRegion);
-    setMarketFilter('ALL');
-    setTypeFilter('ALL');
-    setSignalFilter('ALL');
-    setPreviewLimit(100);
-    setPreviewSortBy('marketCap');
-    setPreviewSortAsc(false);
-    if (nextRegion === 'KR') {
-      setMinCap(5000);
-      setMinTrdVal(50);
-    } else {
-      setMinCap(20000); // $20B
-      setMinTrdVal(50); // $50M
-    }
-    void loadMarketList(nextRegion, false);
+    activeListPromiseRef.current = task;
+    return task;
   };
 
   const stockCount = useMemo(
@@ -381,18 +283,26 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
     scanAbortRef.current?.abort();
   };
 
-  const runBatchScan = async () => {
-    const targets = filteredCandidates;
+  const runBatchScan = async (
+    overrideTargets?: MarketCandidate[],
+    overrideRegion?: MarketRegion,
+  ) => {
+    const targets = overrideTargets ?? filteredCandidates;
     if (targets.length === 0) return;
 
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
 
-    const scanRegion = region;
+    const scanRegion = overrideRegion ?? region;
     setScanLoading(true);
     setErrorMsg(null);
+    setSnapshotMeta(null);
+    if (!overrideTargets) {
+      setSnapshotNotice(null);
+    }
     setScannedRows([]);
+    setScannedLimit(250);
     setScanProgress({done: 0, total: targets.length});
 
     const chunks = chunkItems(targets, SCAN_CHUNK_SIZE);
@@ -457,43 +367,15 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
 
           const chunkRows: ScannedRow[] = [];
           for (const stock of chunk) {
-            const bars = payload.results[stock.symbol];
-            if (!bars || bars.length < 30) continue;
-            const reg = computeDynamicRegression(bars, regConfig);
-            const bt = runSlopeBacktest(bars, reg.segments, btConfig, interval);
-            const lastIdx = bars.length - 1;
-            const lastBar = bars[lastIdx];
-            const lastMetric = reg.barMetrics[lastIdx];
-            const activeSeg = reg.segments[reg.segments.length - 1];
-            if (activeSeg) evalSegmentAt(activeSeg, lastIdx);
-
-            const activeSlopePct =
-              activeSeg && lastBar.close > 0 ? (activeSeg.slope / lastBar.close) * 100 : 0;
-
-            const regOverlay = computeRegOverlayPercentile(bars, reg.segments);
-            const val = stock.stockEndType === 'etf' ? undefined : valMap[stock.symbol];
-
-            chunkRows.push({
-              ...stock,
-              rvol: lastMetric?.rvol ?? 1,
-              atrPct: (lastMetric?.atrPct ?? 0) * 100,
-              activeSlopePct,
-              activeRSquared: activeSeg?.rSquared ?? 0,
-              position: bt.summary.currentPosition,
-              totalReturnPct: bt.summary.totalReturnPct,
-              alphaPct: bt.summary.alphaPct,
-              winRatePct: bt.summary.winRatePct,
-              mddPct: bt.summary.mddPct,
-              segmentsCount: reg.segments.length,
-              perPct: val?.perPct ?? null,
-              perMult: val?.perMult ?? null,
-              pbrPct: val?.pbrPct ?? null,
-              pbrMult: val?.pbrMult ?? null,
-              annualCount: val?.annualCount ?? 0,
-              annualSpan: val?.annualSpan ?? '',
-              regOverlayPct: regOverlay.regOverlayPct,
-              bandPosPct: regOverlay.bandPosPct,
-            });
+            const row = buildScannedRow(
+              stock,
+              payload.results[stock.symbol],
+              valMap[stock.symbol],
+              regConfig,
+              btConfig,
+              interval,
+            );
+            if (row) chunkRows.push(row);
           }
 
           completed += chunk.length;
@@ -517,10 +399,206 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
     }
   };
 
+  const loadSnapshotOrFallback = async (
+    targetRegion: MarketRegion,
+    opts?: {
+      autoFallback?: boolean;
+      fallbackCandidatesPromise?: Promise<MarketCandidate[]>;
+      filterOverrides?: {
+        marketFilter: string;
+        typeFilter: MarketAssetTypeFilter;
+        excludeHalted: boolean;
+        minCap: number;
+        minTrdVal: number;
+        previewSortBy: PreviewSortField;
+        previewSortAsc: boolean;
+      };
+    },
+  ): Promise<boolean> => {
+    const snapReqId = ++snapshotReqIdRef.current;
+    setSnapshotLoading(true);
+    setSnapshotNotice(null);
+
+    const runFallbackIfRequested = async () => {
+      if (snapReqId === snapshotReqIdRef.current) {
+        setSnapshotLoading(false);
+      }
+      if (!opts?.autoFallback) return;
+      const candidatePool = opts.fallbackCandidatesPromise
+        ? await opts.fallbackCandidatesPromise
+        : marketList;
+      if (snapReqId !== snapshotReqIdRef.current) return;
+      const f = opts.filterOverrides ?? {
+        marketFilter,
+        typeFilter,
+        excludeHalted,
+        minCap,
+        minTrdVal,
+        previewSortBy,
+        previewSortAsc,
+      };
+      const fallbackTargets = sortCandidateRows(
+        filterMarketCandidates(candidatePool, {
+          marketFilter: f.marketFilter,
+          typeFilter: f.typeFilter,
+          excludeHalted: f.excludeHalted,
+          minCap: f.minCap,
+          minTrdVal: f.minTrdVal,
+        }),
+        f.previewSortBy,
+        f.previewSortAsc,
+      );
+      if (fallbackTargets.length > 0) {
+        await runBatchScan(fallbackTargets, targetRegion);
+      }
+    };
+
+    try {
+      const resp = await fetch(`/api/snapshot?market=${targetRegion.toLowerCase()}`);
+      if (snapReqId !== snapshotReqIdRef.current) return false;
+
+      if (resp.ok) {
+        const payload = (await resp.json()) as Partial<MarketSnapshotPayload>;
+        if (Array.isArray(payload.rows) && payload.rows.length > 0 && payload.generatedAt) {
+          setScannedRows(payload.rows);
+          setScannedLimit(250);
+          setSnapshotMeta({
+            generatedAt: payload.generatedAt,
+            market: targetRegion,
+            count: payload.rows.length,
+          });
+          setScanProgress(null);
+          setErrorMsg(null);
+          setSnapshotLoading(false);
+          return true;
+        }
+      }
+
+      setSnapshotMeta(null);
+      setSnapshotNotice(
+        resp.status === 404
+          ? '정적 스냅샷이 아직 생성되지 않아 실시간 청크 스캔으로 자동 전환합니다.'
+          : '정적 스냅샷을 불러오지 못해 실시간 청크 스캔으로 자동 전환합니다.',
+      );
+
+      await runFallbackIfRequested();
+      return false;
+    } catch {
+      if (snapReqId !== snapshotReqIdRef.current) return false;
+      setSnapshotMeta(null);
+      setSnapshotNotice('정적 스냅샷을 불러오지 못해 실시간 청크 스캔으로 자동 전환합니다.');
+      await runFallbackIfRequested();
+      return false;
+    } finally {
+      if (snapReqId === snapshotReqIdRef.current) {
+        setSnapshotLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const listPromise = loadMarketList('KR', false);
+    if (isDefaultParams) {
+      void loadSnapshotOrFallback('KR', {
+        autoFallback: true,
+        fallbackCandidatesPromise: listPromise,
+      });
+    } else {
+      setSnapshotNotice(
+        '커스텀 기간·봉·파라미터가 선택되었습니다. "실시간 재스캔" 버튼을 눌러 현재 설정으로 스캔하세요.',
+      );
+    }
+    return () => {
+      snapshotReqIdRef.current++;
+      scanAbortRef.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (prevParamSigRef.current === null || prevParamSigRef.current === paramSig) {
+      prevParamSigRef.current = paramSig;
+      return;
+    }
+    prevParamSigRef.current = paramSig;
+
+    scanAbortRef.current?.abort();
+    setScanLoading(false);
+    setScanProgress(null);
+
+    if (!isDefaultParams) {
+      snapshotReqIdRef.current++;
+      setSnapshotLoading(false);
+      setSnapshotMeta(null);
+      setScannedRows([]);
+      setSnapshotNotice(
+        '커스텀 기간·봉·파라미터가 적용되었습니다. "실시간 재스캔" 버튼을 눌러 현재 조건으로 스캔하세요.',
+      );
+      return;
+    }
+
+    setSnapshotNotice(null);
+    void loadSnapshotOrFallback(region, {
+      autoFallback: true,
+      fallbackCandidatesPromise: activeListPromiseRef.current ?? Promise.resolve(marketList),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramSig]);
+
+  const handleRegionSwitch = (nextRegion: MarketRegion) => {
+    if (nextRegion === region) return;
+    scanAbortRef.current?.abort();
+    snapshotReqIdRef.current++;
+    setScanLoading(false);
+    setSnapshotLoading(false);
+    setScanProgress(null);
+    setScannedRows([]);
+    setScannedLimit(250);
+    setMarketList([]);
+    setSnapshotMeta(null);
+    setSnapshotNotice(null);
+    setRegion(nextRegion);
+    setMarketFilter('ALL');
+    setTypeFilter('ALL');
+    setSignalFilter('ALL');
+    setPreviewLimit(100);
+    setPreviewSortBy('marketCap');
+    setPreviewSortAsc(false);
+
+    const nextMinCap = nextRegion === 'KR' ? 5000 : 20000;
+    const nextMinTrdVal = 50;
+    setMinCap(nextMinCap);
+    setMinTrdVal(nextMinTrdVal);
+
+    const listPromise = loadMarketList(nextRegion, false);
+    if (isDefaultParams) {
+      void loadSnapshotOrFallback(nextRegion, {
+        autoFallback: true,
+        fallbackCandidatesPromise: listPromise,
+        filterOverrides: {
+          marketFilter: 'ALL',
+          typeFilter: 'ALL',
+          excludeHalted,
+          minCap: nextMinCap,
+          minTrdVal: nextMinTrdVal,
+          previewSortBy: 'marketCap',
+          previewSortAsc: false,
+        },
+      });
+    } else {
+      setSnapshotNotice(
+        '커스텀 기간·봉·파라미터가 적용되었습니다. "실시간 재스캔" 버튼을 눌러 현재 조건으로 스캔하세요.',
+      );
+    }
+  };
+
   const displayedRows = useMemo(() => {
     const base = scannedRows.filter((r) => {
       if (marketFilter !== 'ALL' && r.market !== marketFilter) return false;
       if (typeFilter !== 'ALL' && r.stockEndType !== typeFilter) return false;
+      if (excludeHalted && r.tradeStop) return false;
+      if (r.marketCap < minCap) return false;
+      if (r.tradingValue < minTrdVal) return false;
       if (signalFilter === 'LONG') return r.position === 'LONG';
       if (signalFilter === 'SHORT') return r.position === 'SHORT';
       if (signalFilter === 'ALPHA') return r.alphaPct > 0;
@@ -536,7 +614,22 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
       return true;
     });
     return sortScannedRows(base, sortBy, sortAsc);
-  }, [scannedRows, marketFilter, typeFilter, signalFilter, sortBy, sortAsc]);
+  }, [
+    scannedRows,
+    marketFilter,
+    typeFilter,
+    excludeHalted,
+    minCap,
+    minTrdVal,
+    signalFilter,
+    sortBy,
+    sortAsc,
+  ]);
+
+  const visibleScannedRows = useMemo(
+    () => displayedRows.slice(0, scannedLimit),
+    [displayedRows, scannedLimit],
+  );
 
   const toggleSort = (col: ScannerSortField) => {
     if (sortBy === col) {
@@ -642,6 +735,19 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                   {rangeToLabel(range)} {intervalToKorean(interval)}
                 </span>
               </span>
+              {snapshotMeta && (
+                <span
+                  data-testid="snapshot-badge"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                >
+                  스냅샷 기준: {formatSnapshotTimestamp(snapshotMeta.generatedAt)}
+                </span>
+              )}
+              {snapshotLoading && (
+                <span className="text-[11px] text-blue-600 dark:text-blue-400">
+                  스냅샷 불러오는 중...
+                </span>
+              )}
             </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -688,20 +794,43 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                 </span>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => void runBatchScan()}
-                disabled={listLoading || filteredCandidates.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>
-                  전체 {filteredCandidates.length.toLocaleString('ko-KR')}개 일괄 스캔
-                </span>
-              </button>
+              <>
+                {isDefaultParams && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void loadSnapshotOrFallback(region, {
+                        autoFallback: true,
+                        fallbackCandidatesPromise:
+                          activeListPromiseRef.current ?? Promise.resolve(marketList),
+                      })
+                    }
+                    disabled={snapshotLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 rounded-md cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${snapshotLoading ? 'animate-spin' : ''}`} />
+                    <span>스냅샷 조회</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void runBatchScan()}
+                  disabled={listLoading || filteredCandidates.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>실시간 재스캔</span>
+                </button>
+              </>
             )}
           </div>
         </div>
+
+        {snapshotNotice && (
+          <div className="px-3 py-2 border border-amber-500/30 rounded-md bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
+            {snapshotNotice}
+          </div>
+        )}
 
         {scanLoading && scanProgress && (
           <div className="space-y-1">
@@ -949,101 +1078,114 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                 선택한 필터 조건에 해당하는 종목이 없습니다.
               </div>
             ) : (
-              displayedRows.map((row) => (
-                <button
-                  key={row.symbol}
-                  type="button"
-                  onClick={() => selectCandidate(row)}
-                  className="w-full text-left p-3 hover:bg-blue-500/5 active:bg-blue-500/10 space-y-2 cursor-pointer"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {row.name}
+              <>
+                {visibleScannedRows.map((row) => (
+                  <button
+                    key={row.symbol}
+                    type="button"
+                    onClick={() => selectCandidate(row)}
+                    className="w-full text-left p-3 hover:bg-blue-500/5 active:bg-blue-500/10 space-y-2 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {row.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 truncate">
+                          {row.displayCode} · {row.market}
+                          {row.stockEndType === 'etf' && (
+                            <span className="ml-1 text-amber-600 dark:text-amber-400 font-semibold">
+                              · ETF
+                            </span>
+                          )}{' '}
+                          · {formatCap(row.marketCap, row.stockEndType === 'etf')}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500 truncate">
-                        {row.displayCode} · {row.market}
-                        {row.stockEndType === 'etf' && (
-                          <span className="ml-1 text-amber-600 dark:text-amber-400 font-semibold">
-                            · ETF
-                          </span>
-                        )}{' '}
-                        · {formatCap(row.marketCap, row.stockEndType === 'etf')}
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          {formatPrice(row.closePrice, currency)}
+                        </div>
+                        <div
+                          className={`text-[11px] ${
+                            row.changePct >= 0 ? candleColors.upClass : candleColors.downClass
+                          }`}
+                        >
+                          {formatPct(row.changePct, 2)}
+                        </div>
                       </div>
                     </div>
-                    <div className="text-right font-mono tabular-nums shrink-0">
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">
-                        {formatPrice(row.closePrice, currency)}
-                      </div>
-                      <div
-                        className={`text-[11px] ${
-                          row.changePct >= 0 ? candleColors.upClass : candleColors.downClass
-                        }`}
-                      >
-                        {formatPct(row.changePct, 2)}
-                      </div>
-                    </div>
-                  </div>
 
-                  {/* Quant & Percentile Summary Grid */}
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
-                    <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
-                      <div className="text-[10px] font-sans text-slate-500">PER 분위</div>
-                      <div className={getPctColorClass(row.perPct)}>
-                        {row.perPct !== null ? `${row.perPct.toFixed(1)}%` : '—'}
+                    {/* Quant & Percentile Summary Grid */}
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
+                      <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
+                        <div className="text-[10px] font-sans text-slate-500">PER 분위</div>
+                        <div className={getPctColorClass(row.perPct)}>
+                          {row.perPct !== null ? `${row.perPct.toFixed(1)}%` : '—'}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
+                        <div className="text-[10px] font-sans text-slate-500">PBR 분위</div>
+                        <div className={getPctColorClass(row.pbrPct)}>
+                          {row.pbrPct !== null ? `${row.pbrPct.toFixed(1)}%` : '—'}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
+                        <div className="text-[10px] font-sans text-slate-500">Reg 분위</div>
+                        <div className={getPctColorClass(row.regOverlayPct)}>
+                          {row.regOverlayPct !== null ? `${row.regOverlayPct.toFixed(1)}%` : '—'}
+                        </div>
                       </div>
                     </div>
-                    <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
-                      <div className="text-[10px] font-sans text-slate-500">PBR 분위</div>
-                      <div className={getPctColorClass(row.pbrPct)}>
-                        {row.pbrPct !== null ? `${row.pbrPct.toFixed(1)}%` : '—'}
-                      </div>
-                    </div>
-                    <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
-                      <div className="text-[10px] font-sans text-slate-500">Reg 분위</div>
-                      <div className={getPctColorClass(row.regOverlayPct)}>
-                        {row.regOverlayPct !== null ? `${row.regOverlayPct.toFixed(1)}%` : '—'}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`font-semibold ${
-                          row.position === 'LONG'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : row.position === 'SHORT'
-                              ? 'text-red-500 dark:text-red-400'
-                              : 'text-slate-400'
-                        }`}
-                      >
-                        {row.position}
-                      </span>
-                      <span
-                        className={
-                          row.totalReturnPct >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                            : 'text-red-500 dark:text-red-400 font-semibold'
-                        }
-                      >
-                        수익 {formatPct(row.totalReturnPct, 1)}
-                      </span>
-                      <span
-                        className={
-                          row.alphaPct >= 0 ? 'text-blue-600 dark:text-blue-400 font-semibold' : ''
-                        }
-                      >
-                        알파 {row.alphaPct > 0 ? '+' : ''}
-                        {row.alphaPct.toFixed(1)}%p
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`font-semibold ${
+                            row.position === 'LONG'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : row.position === 'SHORT'
+                                ? 'text-red-500 dark:text-red-400'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {row.position}
+                        </span>
+                        <span
+                          className={
+                            row.totalReturnPct >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : 'text-red-500 dark:text-red-400 font-semibold'
+                          }
+                        >
+                          수익 {formatPct(row.totalReturnPct, 1)}
+                        </span>
+                        <span
+                          className={
+                            row.alphaPct >= 0 ? 'text-blue-600 dark:text-blue-400 font-semibold' : ''
+                          }
+                        >
+                          알파 {row.alphaPct > 0 ? '+' : ''}
+                          {row.alphaPct.toFixed(1)}%p
+                        </span>
+                      </div>
+                      <span className="text-slate-500">
+                        R² {row.activeRSquared.toFixed(2)} · MDD {formatPct(row.mddPct, 1)}
                       </span>
                     </div>
-                    <span className="text-slate-500">
-                      R² {row.activeRSquared.toFixed(2)} · MDD {formatPct(row.mddPct, 1)}
-                    </span>
+                  </button>
+                ))}
+                {displayedRows.length > scannedLimit && (
+                  <div className="flex items-center justify-center py-2.5 bg-slate-50/60 dark:bg-[#0B0F14]/60 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setScannedLimit((n) => n + 250)}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                    >
+                      +250개 더 보기 ({(displayedRows.length - scannedLimit).toLocaleString('ko-KR')}개 남음)
+                    </button>
                   </div>
-                </button>
-              ))
+                )}
+              </>
             )
           ) : (
             <>
@@ -1103,6 +1245,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
         {/* Tablet & Desktop Table View (>= 768px) */}
         <div className="hidden md:block overflow-x-auto">
           {scannedRows.length > 0 ? (
+            <>
             <table className="w-full text-xs text-right font-mono tabular-nums border-collapse">
               <thead className="bg-slate-50 dark:bg-[#11161D] text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">
                 <tr>
@@ -1147,7 +1290,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  displayedRows.map((row) => (
+                  visibleScannedRows.map((row) => (
                     <tr
                       key={row.symbol}
                       onClick={() => selectCandidate(row)}
@@ -1306,6 +1449,18 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                 )}
               </tbody>
             </table>
+            {displayedRows.length > scannedLimit && (
+              <div className="flex items-center justify-center gap-3 py-2.5 border-t border-slate-100 dark:border-slate-800/60 bg-slate-50/60 dark:bg-[#0B0F14]/60 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setScannedLimit((n) => n + 250)}
+                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                >
+                  +250개 더 보기 ({(displayedRows.length - scannedLimit).toLocaleString('ko-KR')}개 남음)
+                </button>
+              </div>
+            )}
+          </>
           ) : (
             <>
               <table className="w-full text-xs text-right font-mono tabular-nums border-collapse">

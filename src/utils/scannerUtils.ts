@@ -1,8 +1,16 @@
 import {
+  computeDynamicRegression,
+  DEFAULT_REGRESSION_CONFIG,
   evalSegmentAt,
   type OHLCVBar,
+  type RegressionConfig,
   type RegressionSegment,
 } from './regressionEngine';
+import {
+  DEFAULT_BACKTEST_CONFIG,
+  runSlopeBacktest,
+  type BacktestConfig,
+} from './backtestEngine';
 
 export interface RegOverlayPercentileResult {
   regOverlayPct: number | null;
@@ -341,5 +349,203 @@ export async function runChunksWithConcurrency<T, R>(
   await Promise.all(runners);
   return results;
 }
+
+export interface MarketCandidate {
+  symbol: string;
+  displayCode: string;
+  name: string;
+  englishName?: string;
+  market: string;
+  stockEndType: 'stock' | 'etf';
+  closePrice: number;
+  changePct: number;
+  volume: number;
+  tradingValue: number; // KR: 억원, US: 백만 USD ($M)
+  marketCap: number; // KR: 억원, US: 백만 USD ($M)
+  tradeStop: boolean;
+}
+
+export interface RawKrMarketItem {
+  symbol: string;
+  name: string;
+  market: 'KOSPI' | 'KOSDAQ';
+  stockEndType?: 'stock' | 'etf';
+  closePrice: number;
+  changePct: number;
+  volume: number;
+  tradingValueEok: number;
+  marketCapEok: number;
+  tradeStop: boolean;
+}
+
+export interface RawUsMarketItem {
+  symbol: string;
+  displayCode: string;
+  name: string;
+  englishName?: string;
+  market: 'NASDAQ' | 'NYSE' | 'AMEX';
+  stockEndType?: 'stock' | 'etf';
+  closePrice: number;
+  changePct: number;
+  volume: number;
+  tradingValueMillionUsd: number;
+  marketCapMillionUsd: number;
+  tradeStop: boolean;
+}
+
+export interface ValuationPercentileItem {
+  perPct: number | null;
+  perMult: number | null;
+  pbrPct: number | null;
+  pbrMult: number | null;
+  annualCount: number;
+  annualSpan: string;
+}
+
+export interface ScannedRow extends MarketCandidate {
+  rvol: number;
+  atrPct: number;
+  activeSlopePct: number;
+  activeRSquared: number;
+  position: 'LONG' | 'SHORT' | 'FLAT';
+  totalReturnPct: number;
+  alphaPct: number;
+  winRatePct: number;
+  mddPct: number;
+  segmentsCount: number;
+  perPct: number | null;
+  perMult: number | null;
+  pbrPct: number | null;
+  pbrMult: number | null;
+  annualCount: number;
+  annualSpan: string;
+  regOverlayPct: number | null;
+  bandPosPct: number | null;
+}
+
+export interface MarketSnapshotPayload {
+  market: MarketRegion;
+  generatedAt: string;
+  range: string;
+  interval: string;
+  totalCandidates: number;
+  count: number;
+  rows: ScannedRow[];
+}
+
+export function normalizeKrMarketItems(rawItems: RawKrMarketItem[]): MarketCandidate[] {
+  const mergedMap = new Map<string, MarketCandidate>();
+  for (const item of rawItems) {
+    if (mergedMap.has(item.symbol)) continue;
+    mergedMap.set(item.symbol, {
+      symbol: item.symbol,
+      displayCode: item.symbol,
+      name: item.name,
+      market: item.market,
+      stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
+      closePrice: item.closePrice,
+      changePct: item.changePct,
+      volume: item.volume,
+      tradingValue: item.tradingValueEok,
+      marketCap: item.marketCapEok,
+      tradeStop: item.tradeStop,
+    });
+  }
+  return Array.from(mergedMap.values()).sort((a, b) => b.marketCap - a.marketCap);
+}
+
+export function normalizeUsMarketItems(rawItems: RawUsMarketItem[]): MarketCandidate[] {
+  const mergedMap = new Map<string, MarketCandidate>();
+  for (const item of rawItems) {
+    if (mergedMap.has(item.symbol)) continue;
+    mergedMap.set(item.symbol, {
+      symbol: item.symbol,
+      displayCode: item.displayCode || item.symbol,
+      name: item.name,
+      englishName: item.englishName,
+      market: item.market,
+      stockEndType: item.stockEndType === 'etf' ? 'etf' : 'stock',
+      closePrice: item.closePrice,
+      changePct: item.changePct,
+      volume: item.volume,
+      tradingValue: item.tradingValueMillionUsd,
+      marketCap: item.marketCapMillionUsd,
+      tradeStop: item.tradeStop,
+    });
+  }
+  return Array.from(mergedMap.values()).sort((a, b) => b.marketCap - a.marketCap);
+}
+
+export function buildScannedRow(
+  stock: MarketCandidate,
+  bars: OHLCVBar[] | undefined,
+  val: ValuationPercentileItem | undefined,
+  regConfig: RegressionConfig,
+  btConfig: BacktestConfig,
+  interval: string,
+): ScannedRow | null {
+  if (!bars || bars.length < 30) return null;
+  const reg = computeDynamicRegression(bars, regConfig);
+  const bt = runSlopeBacktest(bars, reg.segments, btConfig, interval);
+  const lastIdx = bars.length - 1;
+  const lastBar = bars[lastIdx];
+  const lastMetric = reg.barMetrics[lastIdx];
+  const activeSeg = reg.segments[reg.segments.length - 1];
+  if (activeSeg) evalSegmentAt(activeSeg, lastIdx);
+
+  const activeSlopePct =
+    activeSeg && lastBar.close > 0 ? (activeSeg.slope / lastBar.close) * 100 : 0;
+
+  const regOverlay = computeRegOverlayPercentile(bars, reg.segments);
+  const effectiveVal = stock.stockEndType === 'etf' ? undefined : val;
+
+  return {
+    ...stock,
+    rvol: lastMetric?.rvol ?? 1,
+    atrPct: (lastMetric?.atrPct ?? 0) * 100,
+    activeSlopePct,
+    activeRSquared: activeSeg?.rSquared ?? 0,
+    position: bt.summary.currentPosition,
+    totalReturnPct: bt.summary.totalReturnPct,
+    alphaPct: bt.summary.alphaPct,
+    winRatePct: bt.summary.winRatePct,
+    mddPct: bt.summary.mddPct,
+    segmentsCount: reg.segments.length,
+    perPct: effectiveVal?.perPct ?? null,
+    perMult: effectiveVal?.perMult ?? null,
+    pbrPct: effectiveVal?.pbrPct ?? null,
+    pbrMult: effectiveVal?.pbrMult ?? null,
+    annualCount: effectiveVal?.annualCount ?? 0,
+    annualSpan: effectiveVal?.annualSpan ?? '',
+    regOverlayPct: regOverlay.regOverlayPct,
+    bandPosPct: regOverlay.bandPosPct,
+  };
+}
+
+export function isDefaultScannerParams(
+  range: string,
+  interval: string,
+  regConfig: RegressionConfig,
+  btConfig: BacktestConfig,
+): boolean {
+  if (range !== '2y' || interval !== '1d') return false;
+  const regKeys = Object.keys(DEFAULT_REGRESSION_CONFIG) as Array<keyof RegressionConfig>;
+  for (const key of regKeys) {
+    if (regConfig[key] !== DEFAULT_REGRESSION_CONFIG[key]) return false;
+  }
+  const btKeys = Object.keys(DEFAULT_BACKTEST_CONFIG) as Array<keyof BacktestConfig>;
+  for (const key of btKeys) {
+    if (btConfig[key] !== DEFAULT_BACKTEST_CONFIG[key]) return false;
+  }
+  return true;
+}
+
+export function formatSnapshotTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 
 

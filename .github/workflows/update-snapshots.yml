@@ -1,0 +1,64 @@
+name: Update Market Snapshots
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  schedule:
+    # Mon-Fri 16:05 KST (07:05 UTC) after KR market close
+    - cron: '5 7 * * 1-5'
+    # Tue-Sat 22:10 UTC (Mon-Fri 17:10 EST) after US market close
+    - cron: '10 22 * * 2-6'
+
+permissions:
+  contents: write
+
+jobs:
+  build-snapshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate KR and US market snapshots
+        run: |
+          KR_OK=1
+          US_OK=1
+          npx tsx scripts/generate-snapshot.ts --market=kr --out=snapshot_kr.json || KR_OK=0
+          npx tsx scripts/generate-snapshot.ts --market=us --out=snapshot_us.json || US_OK=0
+          echo "KR_OK=${KR_OK}, US_OK=${US_OK}"
+          if [ "$KR_OK" -eq 0 ] && [ "$US_OK" -eq 0 ]; then
+            echo "Both KR and US snapshot generation failed." >&2
+            exit 1
+          fi
+
+      - name: Publish snapshots to rolling GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILES=()
+          [ -f snapshot_kr.json ] && FILES+=("snapshot_kr.json")
+          [ -f snapshot_us.json ] && FILES+=("snapshot_us.json")
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No snapshot files found to upload." >&2
+            exit 1
+          fi
+          if gh release view snapshots >/dev/null 2>&1; then
+            gh release upload snapshots "${FILES[@]}" --clobber
+          else
+            gh release create snapshots "${FILES[@]}" \
+              --title "Market Snapshots" \
+              --notes "Automated daily KR/US market scanner snapshots"
+          fi

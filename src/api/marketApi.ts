@@ -2664,6 +2664,49 @@ export async function handleApiRequest(
     return jsonResponse({ok: true});
   }
 
+  // 0b. Static Market Snapshot Proxy (GitHub Releases rolling 'snapshots' tag)
+  if (pathname === '/api/snapshot' && method === 'GET') {
+    const rawMarket = (url.searchParams.get('market') ?? '').trim().toLowerCase();
+    if (rawMarket !== 'kr' && rawMarket !== 'us') {
+      return jsonResponse(
+        {error: "유효하지 않은 market 파라미터입니다. 'kr' 또는 'us'를 입력하세요."},
+        400,
+      );
+    }
+
+    const releaseUrl = `https://github.com/seokangwoo/ANTS-Quant/releases/download/snapshots/snapshot_${rawMarket}.json`;
+    try {
+      const upstreamResp = await fetch(releaseUrl, {
+        redirect: 'follow',
+        headers: {
+          'User-Agent': 'ANTS-Quant-Snapshot-Proxy/1.0',
+          Accept: 'application/json',
+        },
+        signal: timeoutSignal(12000),
+      });
+
+      if (upstreamResp.status === 404) {
+        return jsonResponse({error: '스냅샷이 아직 생성되지 않았습니다.'}, 404);
+      }
+      if (!upstreamResp.ok) {
+        return jsonResponse(
+          {error: `스냅샷 업스트림 응답 오류 (${upstreamResp.status})`},
+          502,
+        );
+      }
+
+      return new Response(upstreamResp.body ?? '', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=180',
+        },
+      });
+    } catch {
+      return jsonResponse({error: '스냅샷 저장소 연결에 실패했습니다.'}, 502);
+    }
+  }
+
   // 1. Naver Finance Search Autocomplete
   if (pathname === '/api/search' && method === 'GET') {
     const rawQ = (url.searchParams.get('q') ?? '').trim().slice(0, 40);
