@@ -18,7 +18,9 @@ import {
   getDefaultScannerSortAsc,
   isDefaultScannerParams,
   normalizeKrMarketItems,
+  normalizeSnapshotScannedRows,
   normalizeUsMarketItems,
+  resolveEpsGrowthFromRow,
   runChunksWithConcurrency,
   sortCandidateRows,
   sortScannedRows,
@@ -76,6 +78,7 @@ const SCAN_SORT_OPTIONS: ReadonlyArray<{
   {key: 'activeRSquared', label: 'R²', align: 'right', pad: 'px-2'},
   {key: 'perPct', label: 'PER 분위', align: 'right', pad: 'px-2'},
   {key: 'pbrPct', label: 'PBR 분위', align: 'right', pad: 'px-2'},
+  {key: 'epsGrowthPct', label: 'EPS성장(E)', align: 'right', pad: 'px-2'},
   {key: 'regOverlayPct', label: 'Reg 분위', align: 'right', pad: 'px-2'},
   {key: 'rvol', label: 'RVOL', align: 'right', pad: 'px-2'},
   {key: 'winRatePct', label: '승률', align: 'right', pad: 'px-2'},
@@ -101,6 +104,68 @@ function getPctColorClass(pct: number | null): string {
   if (pct <= 25) return 'text-emerald-600 dark:text-emerald-400 font-semibold';
   if (pct >= 75) return 'text-rose-600 dark:text-rose-400 font-semibold';
   return 'text-slate-700 dark:text-slate-200';
+}
+
+function formatEpsDisplayValue(eps: number, currency: string): string {
+  if (currency === 'KRW') {
+    return `${Math.round(eps).toLocaleString('ko-KR')}원`;
+  }
+  return `$${eps.toLocaleString('en-US', {maximumFractionDigits: 2})}`;
+}
+
+function getEpsGrowthDisplay(
+  row: ScannedRow,
+  currency: string,
+): {text: string; className: string; title: string} {
+  if (row.stockEndType === 'etf') {
+    return {
+      text: '—',
+      className: 'text-slate-400 dark:text-slate-500',
+      title: 'ETF 상품은 추정 EPS 성장률을 제공하지 않습니다.',
+    };
+  }
+  const res = resolveEpsGrowthFromRow(row);
+  const pairSuffix =
+    row.prevEps != null && row.estEps != null
+      ? ` (직전 ${formatEpsDisplayValue(row.prevEps, currency)} → 추정 ${formatEpsDisplayValue(row.estEps, currency)})`
+      : '';
+
+  if (res.status === 'TURNAROUND') {
+    return {
+      text: '흑자전환',
+      className: 'text-emerald-600 dark:text-emerald-400 font-semibold',
+      title: `추정 EPS 흑자전환${pairSuffix}`,
+    };
+  }
+  if (res.status === 'DEFICIT_TURN') {
+    return {
+      text: '적자전환',
+      className: 'text-rose-600 dark:text-rose-400 font-semibold',
+      title: `추정 EPS 적자전환${pairSuffix}`,
+    };
+  }
+  if (res.status === 'DEFICIT_CONT') {
+    return {
+      text: '적자지속',
+      className: 'text-slate-400 dark:text-slate-500',
+      title: `추정 EPS 적자지속${pairSuffix}`,
+    };
+  }
+  if (res.status === 'NORMAL' && res.pct !== null) {
+    return {
+      text: `${res.pct > 0 ? '+' : ''}${res.pct.toFixed(1)}%`,
+      className:
+        res.pct >= 0
+          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+          : 'text-rose-600 dark:text-rose-400 font-semibold',
+      title: `추정 EPS YoY 성장률 ${res.pct > 0 ? '+' : ''}${res.pct.toFixed(1)}%${pairSuffix}`,
+    };
+  }
+  return {
+    text: '—',
+    className: 'text-slate-400 dark:text-slate-500',
+    title: '추정 EPS(E) 데이터 없음',
+  };
 }
 
 export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
@@ -460,12 +525,13 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
       if (resp.ok) {
         const payload = (await resp.json()) as Partial<MarketSnapshotPayload>;
         if (Array.isArray(payload.rows) && payload.rows.length > 0 && payload.generatedAt) {
-          setScannedRows(payload.rows);
+          const normalizedRows = normalizeSnapshotScannedRows(payload.rows);
+          setScannedRows(normalizedRows);
           setScannedLimit(250);
           setSnapshotMeta({
             generatedAt: payload.generatedAt,
             market: targetRegion,
-            count: payload.rows.length,
+            count: normalizedRows.length,
           });
           setScanProgress(null);
           setErrorMsg(null);
@@ -1116,7 +1182,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                     </div>
 
                     {/* Quant & Percentile Summary Grid */}
-                    <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono tabular-nums">
                       <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
                         <div className="text-[10px] font-sans text-slate-500">PER 분위</div>
                         <div className={getPctColorClass(row.perPct)}>
@@ -1127,6 +1193,12 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                         <div className="text-[10px] font-sans text-slate-500">PBR 분위</div>
                         <div className={getPctColorClass(row.pbrPct)}>
                           {row.pbrPct !== null ? `${row.pbrPct.toFixed(1)}%` : '—'}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
+                        <div className="text-[10px] font-sans text-slate-500">EPS성장(E)</div>
+                        <div className={getEpsGrowthDisplay(row, currency).className}>
+                          {getEpsGrowthDisplay(row, currency).text}
                         </div>
                       </div>
                       <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
@@ -1285,7 +1357,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {displayedRows.length === 0 ? (
                   <tr>
-                    <td colSpan={14} className="py-10 text-center font-sans text-slate-500">
+                    <td colSpan={SCAN_SORT_OPTIONS.length} className="py-10 text-center font-sans text-slate-500">
                       선택한 필터 조건에 해당하는 종목이 없습니다.
                     </td>
                   </tr>
@@ -1416,6 +1488,17 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                           <span className="text-slate-400 dark:text-slate-500">—</span>
                         )}
                       </td>
+                      {(() => {
+                        const epsDisplay = getEpsGrowthDisplay(row, currency);
+                        return (
+                          <td
+                            className="px-2 py-2 whitespace-nowrap"
+                            title={epsDisplay.title}
+                          >
+                            <span className={epsDisplay.className}>{epsDisplay.text}</span>
+                          </td>
+                        );
+                      })()}
                       <td
                         className="px-2 py-2 whitespace-nowrap"
                         title={

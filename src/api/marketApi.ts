@@ -110,6 +110,13 @@ export interface UsMarketStockItem {
   tradeStop: boolean;
 }
 
+export type EpsGrowthStatus =
+  | 'NORMAL'
+  | 'TURNAROUND'
+  | 'DEFICIT_TURN'
+  | 'DEFICIT_CONT'
+  | 'NO_DATA';
+
 export interface KrValuationPercentileItem {
   perPct: number | null;
   perMult: number | null;
@@ -117,6 +124,144 @@ export interface KrValuationPercentileItem {
   pbrMult: number | null;
   annualCount: number;
   annualSpan: string;
+  prevEps?: number | null;
+  estEps?: number | null;
+  epsGrowthPct?: number | null;
+  epsStatus?: EpsGrowthStatus;
+}
+
+export function computeEpsGrowthFields(
+  prevEps?: number | null,
+  estEps?: number | null,
+): {
+  prevEps: number | null;
+  estEps: number | null;
+  epsGrowthPct: number | null;
+  epsStatus: EpsGrowthStatus;
+} {
+  if (prevEps == null || estEps == null || !Number.isFinite(prevEps) || !Number.isFinite(estEps)) {
+    return {
+      prevEps: prevEps != null && Number.isFinite(prevEps) ? prevEps : null,
+      estEps: estEps != null && Number.isFinite(estEps) ? estEps : null,
+      epsGrowthPct: null,
+      epsStatus: 'NO_DATA',
+    };
+  }
+  if (prevEps <= 0 && estEps > 0) {
+    return {prevEps, estEps, epsGrowthPct: null, epsStatus: 'TURNAROUND'};
+  }
+  if (prevEps > 0 && estEps <= 0) {
+    return {prevEps, estEps, epsGrowthPct: null, epsStatus: 'DEFICIT_TURN'};
+  }
+  if (prevEps <= 0 && estEps <= 0) {
+    return {prevEps, estEps, epsGrowthPct: null, epsStatus: 'DEFICIT_CONT'};
+  }
+  return {
+    prevEps,
+    estEps,
+    epsGrowthPct: Number((((estEps - prevEps) / prevEps) * 100).toFixed(1)),
+    epsStatus: 'NORMAL',
+  };
+}
+
+export function extractEpsPairFromAnnualEntries(
+  entries: ReadonlyArray<{periodKey: string; isConsensus: boolean; eps: number | null}>,
+): {prevEps: number | null; estEps: number | null} {
+  if (entries.length === 0) return {prevEps: null, estEps: null};
+  const realizedIdx = entries.reduce((acc, e, idx) => (!e.isConsensus ? idx : acc), -1);
+  const latestRealized = realizedIdx >= 0 ? entries[realizedIdx] : null;
+  const prevEps =
+    latestRealized && latestRealized.eps !== null && Number.isFinite(latestRealized.eps)
+      ? latestRealized.eps
+      : null;
+
+  const firstConsensus = entries.find(
+    (e, idx) =>
+      e.isConsensus &&
+      e.eps !== null &&
+      Number.isFinite(e.eps) &&
+      (realizedIdx < 0 ||
+        idx > realizedIdx ||
+        e.periodKey.slice(0, 4) > (latestRealized?.periodKey.slice(0, 4) ?? '')),
+  );
+  const estEps = firstConsensus?.eps ?? null;
+  return {prevEps, estEps};
+}
+
+function readYahooRawNumber(val: unknown): number | null {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (val && typeof val === 'object' && 'raw' in val) {
+    const raw = (val as {raw?: unknown}).raw;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  }
+  return null;
+}
+
+export interface YahooSummaryEpsShape {
+  earningsTrend?: {
+    trend?: Array<{
+      period?: string;
+      earningsEstimate?: {
+        avg?: unknown;
+        yearAgoEps?: unknown;
+      };
+      epsActual?: unknown;
+    }>;
+  };
+  defaultKeyStatistics?: {
+    trailingEps?: unknown;
+    forwardEps?: unknown;
+  };
+  financialData?: {
+    forwardEps?: unknown;
+  };
+}
+
+export function extractUsEpsPair(params: {
+  annualEntries?: ReadonlyArray<{periodKey: string; isConsensus: boolean; eps: number | null}>;
+  basicInfoMap?: Map<string, string>;
+  yahooSummary?: YahooSummaryEpsShape | null;
+}): {prevEps: number | null; estEps: number | null} {
+  const fromAnnual = params.annualEntries
+    ? extractEpsPairFromAnnualEntries(params.annualEntries)
+    : {prevEps: null, estEps: null};
+  if (fromAnnual.prevEps !== null && fromAnnual.estEps !== null) {
+    return fromAnnual;
+  }
+
+  let prevEps = fromAnnual.prevEps;
+  let estEps = fromAnnual.estEps;
+
+  const yahoo = params.yahooSummary;
+  if (yahoo) {
+    const trends = yahoo.earningsTrend?.trend ?? [];
+    const trend0y = trends.find((t) => t.period === '0y');
+    const trendM1y = trends.find((t) => t.period === '-1y');
+    const trendEst = readYahooRawNumber(trend0y?.earningsEstimate?.avg);
+    const trendPrev =
+      readYahooRawNumber(trendM1y?.earningsEstimate?.avg) ??
+      readYahooRawNumber(trendM1y?.epsActual) ??
+      readYahooRawNumber(trend0y?.earningsEstimate?.yearAgoEps);
+
+    const trailingEps = readYahooRawNumber(yahoo.defaultKeyStatistics?.trailingEps);
+    const forwardEps =
+      readYahooRawNumber(yahoo.defaultKeyStatistics?.forwardEps) ??
+      readYahooRawNumber(yahoo.financialData?.forwardEps);
+
+    if (prevEps === null) prevEps = trendPrev ?? trailingEps;
+    if (estEps === null) estEps = trendEst ?? forwardEps;
+  }
+
+  if (params.basicInfoMap) {
+    const cnsEps =
+      parseKoreanNumber(params.basicInfoMap.get('cnsEps')) ??
+      parseKoreanNumber(params.basicInfoMap.get('forwardEps'));
+    const snapEps = parseKoreanNumber(params.basicInfoMap.get('eps'));
+    if (prevEps === null && snapEps !== null) prevEps = snapEps;
+    if (estEps === null && cnsEps !== null) estEps = cnsEps;
+  }
+
+  return {prevEps, estEps};
 }
 
 function getEdgeCache(): Cache | null {
@@ -1787,6 +1932,10 @@ async function fetchFastKrValuationPercentile(
     pbrMult: null,
     annualCount: 0,
     annualSpan: '',
+    prevEps: null,
+    estEps: null,
+    epsGrowthPct: null,
+    epsStatus: 'NO_DATA',
   };
 
   try {
@@ -1863,14 +2012,21 @@ async function fetchFastKrValuationPercentile(
       }
     }
 
+    const epsPair = extractEpsPairFromAnnualEntries(annualEntries);
+
     const rawBars = ohlcvMax?.bars ?? [];
     if (rawBars.length === 0 || annualEntries.length === 0) {
-      setCachedAndEdge(cacheKey, empty, {
+      const epsFields = computeEpsGrowthFields(epsPair.prevEps, epsPair.estEps);
+      const fallback: KrValuationPercentileItem = {
+        ...empty,
+        ...epsFields,
+      };
+      setCachedAndEdge(cacheKey, fallback, {
         useEdgeCache,
         ttlSeconds: 900,
         waitUntil: opts.waitUntil,
       });
-      return empty;
+      return fallback;
     }
 
     const firstAnnualMs = Date.parse(`${annualEntries[0].date}T00:00:00Z`);
@@ -1892,6 +2048,8 @@ async function fetchFastKrValuationPercentile(
 
     let snapPer: number | null = null;
     let snapPbr: number | null = null;
+    let snapEps: number | null = null;
+    let snapCnsEps: number | null = null;
     if (!subrequestSafe && (perOut.mult === null || pbrOut.mult === null)) {
       const integJson = await fetch(
         `https://m.stock.naver.com/api/stock/${encodeURIComponent(code)}/integration`,
@@ -1907,7 +2065,14 @@ async function fetchFastKrValuationPercentile(
       }
       snapPer = parseKoreanNumber(infoMap.get('per'));
       snapPbr = parseKoreanNumber(infoMap.get('pbr'));
+      snapEps = parseKoreanNumber(infoMap.get('eps'));
+      snapCnsEps = parseKoreanNumber(infoMap.get('cnsEps'));
     }
+
+    const epsFields = computeEpsGrowthFields(
+      epsPair.prevEps ?? snapEps,
+      epsPair.estEps ?? snapCnsEps,
+    );
 
     const firstYr = annualEntries[0].periodKey.slice(0, 4);
     const lastEntry = annualEntries[annualEntries.length - 1];
@@ -1920,6 +2085,7 @@ async function fetchFastKrValuationPercentile(
       pbrMult: pbrOut.mult ?? snapPbr,
       annualCount: annualEntries.length,
       annualSpan,
+      ...epsFields,
     };
     setCachedAndEdge(cacheKey, result, {
       useEdgeCache,
@@ -2232,6 +2398,10 @@ async function fetchFastUsValuationPercentile(
     pbrMult: null,
     annualCount: 0,
     annualSpan: '',
+    prevEps: null,
+    estEps: null,
+    epsGrowthPct: null,
+    epsStatus: 'NO_DATA',
   };
 
   try {
@@ -2312,7 +2482,11 @@ async function fetchFastUsValuationPercentile(
         if (!yr) continue;
         const per = getVal('PER', key);
         const pbr = getVal('PBR', key);
-        const nearClose = findNearClose(date) ?? parseKoreanNumber(basicJson?.closePrice);
+        const isCns = col.isConsensus === 'Y';
+        const latestBarClose = rawBars.length > 0 ? rawBars[rawBars.length - 1].close : null;
+        const nearClose = isCns
+          ? (parseKoreanNumber(basicJson?.closePrice) ?? latestBarClose ?? findNearClose(date))
+          : (findNearClose(date) ?? parseKoreanNumber(basicJson?.closePrice));
         const eps =
           getVal('EPS', key) ??
           (per && per > 0 && nearClose ? Number((nearClose / per).toFixed(2)) : null);
@@ -2347,12 +2521,19 @@ async function fetchFastUsValuationPercentile(
     const annualEntries = Array.from(annualByYear.values()).sort((a, b) =>
       a.date.localeCompare(b.date),
     );
+    const usEpsPair = extractUsEpsPair({
+      annualEntries,
+      basicInfoMap: infoMap,
+      yahooSummary: (basicJson ?? undefined) as YahooSummaryEpsShape | undefined,
+    });
+    const epsFields = computeEpsGrowthFields(usEpsPair.prevEps, usEpsPair.estEps);
 
     if (rawBars.length === 0 || annualEntries.length === 0) {
       const fallback: KrValuationPercentileItem = {
         ...empty,
         perMult: snapPer,
         pbrMult: snapPbr,
+        ...epsFields,
       };
       setCachedAndEdge(cacheKey, fallback, {
         useEdgeCache,
@@ -2398,6 +2579,7 @@ async function fetchFastUsValuationPercentile(
       pbrMult: pbrOut.mult ?? snapPbr,
       annualCount: annualEntries.length,
       annualSpan,
+      ...epsFields,
     };
     setCachedAndEdge(cacheKey, result, {
       useEdgeCache,

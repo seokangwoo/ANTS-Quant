@@ -94,6 +94,65 @@ export function computeRegOverlayPercentile(
   };
 }
 
+export type EpsGrowthStatus =
+  | 'NORMAL'
+  | 'TURNAROUND'
+  | 'DEFICIT_TURN'
+  | 'DEFICIT_CONT'
+  | 'NO_DATA';
+
+export interface EpsGrowthResult {
+  status: EpsGrowthStatus;
+  pct: number | null;
+  sortValue: number | null;
+}
+
+export function calcEpsGrowth(prevEps?: number | null, estEps?: number | null): EpsGrowthResult {
+  if (prevEps == null || estEps == null || !Number.isFinite(prevEps) || !Number.isFinite(estEps)) {
+    return {status: 'NO_DATA' as const, pct: null, sortValue: null};
+  }
+  if (prevEps <= 0 && estEps > 0) {
+    return {status: 'TURNAROUND' as const, pct: null, sortValue: 1_000_000_000};
+  }
+  if (prevEps > 0 && estEps <= 0) {
+    return {status: 'DEFICIT_TURN' as const, pct: null, sortValue: -999_999_999};
+  }
+  if (prevEps <= 0 && estEps <= 0) {
+    return {status: 'DEFICIT_CONT' as const, pct: null, sortValue: -1_000_000_000};
+  }
+  const pct = Number((((estEps - prevEps) / prevEps) * 100).toFixed(1));
+  return {status: 'NORMAL' as const, pct, sortValue: pct};
+}
+
+export function resolveEpsGrowthFromRow(row: {
+  prevEps?: number | null;
+  estEps?: number | null;
+  epsGrowthPct?: number | null;
+  epsStatus?: EpsGrowthStatus;
+}): EpsGrowthResult {
+  if (
+    row.prevEps != null &&
+    row.estEps != null &&
+    Number.isFinite(row.prevEps) &&
+    Number.isFinite(row.estEps)
+  ) {
+    return calcEpsGrowth(row.prevEps, row.estEps);
+  }
+  if (row.epsStatus === 'TURNAROUND') {
+    return {status: 'TURNAROUND', pct: null, sortValue: 1_000_000_000};
+  }
+  if (row.epsStatus === 'DEFICIT_TURN') {
+    return {status: 'DEFICIT_TURN', pct: null, sortValue: -999_999_999};
+  }
+  if (row.epsStatus === 'DEFICIT_CONT') {
+    return {status: 'DEFICIT_CONT', pct: null, sortValue: -1_000_000_000};
+  }
+  if (typeof row.epsGrowthPct === 'number' && Number.isFinite(row.epsGrowthPct)) {
+    return {status: 'NORMAL', pct: row.epsGrowthPct, sortValue: row.epsGrowthPct};
+  }
+  return {status: 'NO_DATA', pct: null, sortValue: null};
+}
+
 export type MarketRegion = 'KR' | 'US';
 
 export type ScannerSortField =
@@ -107,6 +166,7 @@ export type ScannerSortField =
   | 'activeRSquared'
   | 'perPct'
   | 'pbrPct'
+  | 'epsGrowthPct'
   | 'regOverlayPct'
   | 'rvol'
   | 'winRatePct'
@@ -132,6 +192,10 @@ export interface SortableScannedLike {
   activeRSquared: number;
   perPct: number | null;
   pbrPct: number | null;
+  prevEps?: number | null;
+  estEps?: number | null;
+  epsGrowthPct?: number | null;
+  epsStatus?: EpsGrowthStatus;
   regOverlayPct: number | null;
   rvol: number;
   winRatePct: number;
@@ -183,6 +247,15 @@ export function sortScannedRows<T extends SortableScannedLike>(
       const vb = b[sortBy];
       if (va === null && vb === null) return b.marketCap - a.marketCap;
       if (va === null) return 1; // push missing percentiles to bottom regardless of direction
+      if (vb === null) return -1;
+      if (va !== vb) return (va - vb) * dir;
+      return b.marketCap - a.marketCap;
+    }
+    if (sortBy === 'epsGrowthPct') {
+      const va = resolveEpsGrowthFromRow(a).sortValue;
+      const vb = resolveEpsGrowthFromRow(b).sortValue;
+      if (va === null && vb === null) return b.marketCap - a.marketCap;
+      if (va === null) return 1; // push NO_DATA to bottom regardless of direction
       if (vb === null) return -1;
       if (va !== vb) return (va - vb) * dir;
       return b.marketCap - a.marketCap;
@@ -400,6 +473,10 @@ export interface ValuationPercentileItem {
   pbrMult: number | null;
   annualCount: number;
   annualSpan: string;
+  prevEps?: number | null;
+  estEps?: number | null;
+  epsGrowthPct?: number | null;
+  epsStatus?: EpsGrowthStatus;
 }
 
 export interface ScannedRow extends MarketCandidate {
@@ -419,6 +496,10 @@ export interface ScannedRow extends MarketCandidate {
   pbrMult: number | null;
   annualCount: number;
   annualSpan: string;
+  prevEps?: number | null;
+  estEps?: number | null;
+  epsGrowthPct?: number | null;
+  epsStatus?: EpsGrowthStatus;
   regOverlayPct: number | null;
   bandPosPct: number | null;
 }
@@ -498,6 +579,9 @@ export function buildScannedRow(
 
   const regOverlay = computeRegOverlayPercentile(bars, reg.segments);
   const effectiveVal = stock.stockEndType === 'etf' ? undefined : val;
+  const epsRes = effectiveVal
+    ? resolveEpsGrowthFromRow(effectiveVal)
+    : {status: 'NO_DATA' as const, pct: null, sortValue: null};
 
   return {
     ...stock,
@@ -517,9 +601,35 @@ export function buildScannedRow(
     pbrMult: effectiveVal?.pbrMult ?? null,
     annualCount: effectiveVal?.annualCount ?? 0,
     annualSpan: effectiveVal?.annualSpan ?? '',
+    prevEps: effectiveVal?.prevEps ?? null,
+    estEps: effectiveVal?.estEps ?? null,
+    epsGrowthPct: epsRes.pct,
+    epsStatus: epsRes.status,
     regOverlayPct: regOverlay.regOverlayPct,
     bandPosPct: regOverlay.bandPosPct,
   };
+}
+
+export function normalizeSnapshotScannedRows(rows: ScannedRow[]): ScannedRow[] {
+  return rows.map((row) => {
+    if (row.stockEndType === 'etf') {
+      return {
+        ...row,
+        prevEps: null,
+        estEps: null,
+        epsGrowthPct: null,
+        epsStatus: 'NO_DATA' as const,
+      };
+    }
+    const epsRes = resolveEpsGrowthFromRow(row);
+    return {
+      ...row,
+      prevEps: row.prevEps ?? null,
+      estEps: row.estEps ?? null,
+      epsGrowthPct: epsRes.pct,
+      epsStatus: epsRes.status,
+    };
+  });
 }
 
 export function isDefaultScannerParams(

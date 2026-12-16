@@ -21,6 +21,7 @@ import {
   BATCH_MAX_RETRIES,
   BATCH_RETRY_DELAY_MS,
   buildScannedRow,
+  calcEpsGrowth,
   chunkItems,
   computeRegOverlayPercentile,
   DEFAULT_SCAN_CHUNK_SIZE,
@@ -30,12 +31,14 @@ import {
   getDefaultScannerSortAsc,
   isDefaultScannerParams,
   normalizeKrMarketItems,
+  normalizeSnapshotScannedRows,
   normalizeUsMarketItems,
   runChunksWithConcurrency,
   sortCandidateRows,
   sortScannedRows,
   type FilterableMarketItem,
   type MarketCandidate,
+  type ScannedRow,
   type SortablePreviewLike,
   type SortableScannedLike,
 } from './scannerUtils';
@@ -52,7 +55,10 @@ import {
   THEME_ORDER,
 } from './themes';
 import {
+  computeEpsGrowthFields,
   empiricalMidRankPercentile,
+  extractEpsPairFromAnnualEntries,
+  extractUsEpsPair,
   handleApiRequest,
   normalizeSymbolInput,
   parseKoreanNumber,
@@ -1302,7 +1308,16 @@ test('Snapshot shared helpers normalize candidates, detect default params, and b
   const row = buildScannedRow(
     candidate,
     bars,
-    {perPct: 25, perMult: 11.2, pbrPct: 40, pbrMult: 1.3, annualCount: 5, annualSpan: '2021~2025'},
+    {
+      perPct: 25,
+      perMult: 11.2,
+      pbrPct: 40,
+      pbrMult: 1.3,
+      annualCount: 5,
+      annualSpan: '2021~2025',
+      prevEps: 4950,
+      estEps: 9900,
+    },
     DEFAULT_REGRESSION_CONFIG,
     DEFAULT_BACKTEST_CONFIG,
     '1d',
@@ -1310,9 +1325,169 @@ test('Snapshot shared helpers normalize candidates, detect default params, and b
   assert.ok(row);
   assert.equal(row.symbol, '005930');
   assert.equal(row.perPct, 25);
+  assert.equal(row.prevEps, 4950);
+  assert.equal(row.estEps, 9900);
+  assert.equal(row.epsGrowthPct, 100);
+  assert.equal(row.epsStatus, 'NORMAL');
   assert.ok(row.segmentsCount >= 1);
   assert.ok(row.regOverlayPct !== null);
 });
+
+test('calcEpsGrowth handles all 5 statuses, sorting keeps NO_DATA at bottom, and KR/US EPS parsers extract prev/est cleanly', () => {
+  assert.deepEqual(calcEpsGrowth(1000, 1500), {status: 'NORMAL', pct: 50, sortValue: 50});
+  assert.deepEqual(calcEpsGrowth(1000, 750), {status: 'NORMAL', pct: -25, sortValue: -25});
+  assert.deepEqual(calcEpsGrowth(-500, 200), {
+    status: 'TURNAROUND',
+    pct: null,
+    sortValue: 1_000_000_000,
+  });
+  assert.deepEqual(calcEpsGrowth(500, -100), {
+    status: 'DEFICIT_TURN',
+    pct: null,
+    sortValue: -999_999_999,
+  });
+  assert.deepEqual(calcEpsGrowth(-500, -100), {
+    status: 'DEFICIT_CONT',
+    pct: null,
+    sortValue: -1_000_000_000,
+  });
+  assert.deepEqual(calcEpsGrowth(null, 1000), {status: 'NO_DATA', pct: null, sortValue: null});
+  assert.deepEqual(calcEpsGrowth(1000, undefined), {status: 'NO_DATA', pct: null, sortValue: null});
+
+  // Sorting on epsGrowthPct (default descending, NO_DATA always pushed to bottom)
+  assert.equal(getDefaultScannerSortAsc('epsGrowthPct'), false);
+  const baseRow: Omit<SortableScannedLike, 'symbol' | 'name' | 'prevEps' | 'estEps'> = {
+    closePrice: 10000,
+    marketCap: 1000,
+    position: 'LONG',
+    totalReturnPct: 10,
+    alphaPct: 5,
+    activeSlopePct: 0.1,
+    activeRSquared: 0.8,
+    perPct: 50,
+    pbrPct: 50,
+    regOverlayPct: 50,
+    rvol: 1,
+    winRatePct: 50,
+    mddPct: -5,
+  };
+  const epsRows: SortableScannedLike[] = [
+    {...baseRow, symbol: 'NODATA', name: '미집계', prevEps: null, estEps: null},
+    {...baseRow, symbol: 'DEF_CONT', name: '적자지속', prevEps: -50, estEps: -10},
+    {...baseRow, symbol: 'NORM_POS', name: '고성장', prevEps: 100, estEps: 180},
+    {...baseRow, symbol: 'TURN', name: '흑전', prevEps: -20, estEps: 40},
+    {...baseRow, symbol: 'DEF_TURN', name: '적전', prevEps: 100, estEps: -10},
+  ];
+  assert.deepEqual(
+    sortScannedRows(epsRows, 'epsGrowthPct', false).map((r) => r.symbol),
+    ['TURN', 'NORM_POS', 'DEF_TURN', 'DEF_CONT', 'NODATA'],
+  );
+  assert.deepEqual(
+    sortScannedRows(epsRows, 'epsGrowthPct', true).map((r) => r.symbol),
+    ['DEF_CONT', 'DEF_TURN', 'NORM_POS', 'TURN', 'NODATA'],
+  );
+
+  // KR annual entries parser extracts last realized & earliest consensus
+  const krPair = extractEpsPairFromAnnualEntries([
+    {periodKey: '202412', isConsensus: false, eps: 4950},
+    {periodKey: '202512', isConsensus: false, eps: 6564},
+    {periodKey: '202612', isConsensus: true, eps: 45394},
+    {periodKey: '202712', isConsensus: true, eps: 51000},
+  ]);
+  assert.deepEqual(krPair, {prevEps: 6564, estEps: 45394});
+  assert.equal(computeEpsGrowthFields(krPair.prevEps, krPair.estEps).epsGrowthPct, 591.6);
+
+  // US parser handles Yahoo earningsTrend 0y/-1y + trailingEps/forwardEps + Naver cnsEps
+  const usTrendPair = extractUsEpsPair({
+    yahooSummary: {
+      earningsTrend: {
+        trend: [
+          {period: '0y', earningsEstimate: {avg: {raw: 9.6}, yearAgoEps: {raw: 8.0}}},
+          {period: '-1y', earningsEstimate: {avg: {raw: 8.0}}},
+        ],
+      },
+    },
+  });
+  assert.deepEqual(usTrendPair, {prevEps: 8.0, estEps: 9.6});
+
+  const usStatsPair = extractUsEpsPair({
+    yahooSummary: {
+      defaultKeyStatistics: {
+        trailingEps: {raw: 6.1},
+        forwardEps: {raw: 7.32},
+      },
+    },
+  });
+  assert.deepEqual(usStatsPair, {prevEps: 6.1, estEps: 7.32});
+
+  const usNaverPair = extractUsEpsPair({
+    basicInfoMap: new Map([
+      ['eps', '5.00'],
+      ['cnsEps', '6.50'],
+    ]),
+  });
+  assert.deepEqual(usNaverPair, {prevEps: 5, estEps: 6.5});
+
+  const usMixedAnnualPair = extractUsEpsPair({
+    annualEntries: [
+      {periodKey: '2024', isConsensus: false, eps: 4.1},
+      {periodKey: '2025', isConsensus: false, eps: 5.0},
+      {periodKey: '202612', isConsensus: true, eps: 6.25},
+    ],
+  });
+  assert.deepEqual(usMixedAnnualPair, {prevEps: 5.0, estEps: 6.25});
+
+  // Snapshot mapper preserves precomputed fields or resolves from prev/est while zeroing ETFs
+  const snapMapped = normalizeSnapshotScannedRows([
+    {
+      ...(baseRow as ScannedRow),
+      symbol: '005930',
+      displayCode: '005930',
+      name: '삼성전자',
+      market: 'KOSPI',
+      stockEndType: 'stock',
+      changePct: 1,
+      volume: 1000,
+      tradingValue: 100,
+      tradeStop: false,
+      atrPct: 1,
+      segmentsCount: 2,
+      perMult: 10,
+      pbrMult: 1,
+      annualCount: 4,
+      annualSpan: '2023~2026E',
+      bandPosPct: 50,
+      prevEps: 1000,
+      estEps: 1250,
+    },
+    {
+      ...(baseRow as ScannedRow),
+      symbol: '069500',
+      displayCode: '069500',
+      name: 'KODEX 200',
+      market: 'KOSPI',
+      stockEndType: 'etf',
+      changePct: 0.5,
+      volume: 1000,
+      tradingValue: 100,
+      tradeStop: false,
+      atrPct: 1,
+      segmentsCount: 2,
+      perMult: null,
+      pbrMult: null,
+      annualCount: 0,
+      annualSpan: '',
+      bandPosPct: 50,
+      prevEps: 100,
+      estEps: 200,
+    },
+  ]);
+  assert.equal(snapMapped[0].epsGrowthPct, 25);
+  assert.equal(snapMapped[0].epsStatus, 'NORMAL');
+  assert.equal(snapMapped[1].epsStatus, 'NO_DATA');
+  assert.equal(snapMapped[1].prevEps, null);
+});
+
 
 
 
