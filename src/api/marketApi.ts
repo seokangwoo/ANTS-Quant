@@ -264,6 +264,142 @@ export function extractUsEpsPair(params: {
   return {prevEps, estEps};
 }
 
+const YAHOO_BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const YAHOO_AUTH_TTL_MS = 25 * 60 * 1000;
+
+interface YahooAuthCredentials {
+  cookie: string;
+  crumb: string;
+  expiresAt: number;
+}
+
+let yahooAuthCache: YahooAuthCredentials | null = null;
+let yahooAuthInFlight: Promise<YahooAuthCredentials | null> | null = null;
+
+export function resetYahooAuthCache(): void {
+  yahooAuthCache = null;
+  yahooAuthInFlight = null;
+}
+
+function extractCookieHeaderFromResponse(resp: Response): string {
+  const headersWithGetSetCookie = resp.headers as Headers & {
+    getSetCookie?: () => string[];
+  };
+  let setCookies: string[] = [];
+  if (typeof headersWithGetSetCookie.getSetCookie === 'function') {
+    setCookies = headersWithGetSetCookie.getSetCookie();
+  } else {
+    const raw = resp.headers.get('set-cookie');
+    if (raw) {
+      setCookies = raw.split(/,(?=[^;,=\s]+=)/);
+    }
+  }
+  return setCookies
+    .map((entry) => entry.split(';')[0]?.trim() ?? '')
+    .filter((kv) => kv.includes('='))
+    .join('; ');
+}
+
+async function fetchFreshYahooAuth(): Promise<YahooAuthCredentials | null> {
+  try {
+    const fcResp = await fetch('https://fc.yahoo.com', {
+      headers: YAHOO_BROWSER_HEADERS,
+      redirect: 'manual',
+      signal: timeoutSignal(5000),
+    });
+    const cookie = extractCookieHeaderFromResponse(fcResp);
+    if (!cookie) return null;
+
+    const crumbResp = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
+      headers: {
+        ...YAHOO_BROWSER_HEADERS,
+        Cookie: cookie,
+      },
+      signal: timeoutSignal(5000),
+    });
+    if (!crumbResp.ok) return null;
+
+    const crumb = (await crumbResp.text()).trim();
+    if (!crumb || crumb.startsWith('<') || crumb.includes('Too Many Requests')) {
+      return null;
+    }
+
+    const creds: YahooAuthCredentials = {
+      cookie,
+      crumb,
+      expiresAt: Date.now() + YAHOO_AUTH_TTL_MS,
+    };
+    yahooAuthCache = creds;
+    return creds;
+  } catch {
+    return null;
+  }
+}
+
+async function getYahooAuth(forceRefresh = false): Promise<YahooAuthCredentials | null> {
+  if (!forceRefresh && yahooAuthCache && yahooAuthCache.expiresAt > Date.now()) {
+    return yahooAuthCache;
+  }
+  if (forceRefresh) {
+    yahooAuthCache = null;
+  }
+  if (yahooAuthInFlight) {
+    return yahooAuthInFlight;
+  }
+  const p = fetchFreshYahooAuth().finally(() => {
+    if (yahooAuthInFlight === p) {
+      yahooAuthInFlight = null;
+    }
+  });
+  yahooAuthInFlight = p;
+  return p;
+}
+
+export async function fetchYahooSummaryForEps(
+  yahooTicker: string,
+): Promise<YahooSummaryEpsShape | undefined> {
+  if (!yahooTicker) return undefined;
+  try {
+    let auth = await getYahooAuth(false);
+    if (!auth) return undefined;
+
+    const requestSummary = (creds: YahooAuthCredentials) =>
+      fetch(
+        `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(yahooTicker)}?modules=earningsTrend,defaultKeyStatistics&crumb=${encodeURIComponent(creds.crumb)}`,
+        {
+          headers: {
+            ...YAHOO_BROWSER_HEADERS,
+            Cookie: creds.cookie,
+          },
+          signal: timeoutSignal(5000),
+        },
+      );
+
+    let resp = await requestSummary(auth);
+    if (resp.status === 401 || resp.status === 403) {
+      const shouldForce = !yahooAuthCache || yahooAuthCache.crumb === auth.crumb;
+      auth = await getYahooAuth(shouldForce);
+      if (!auth) return undefined;
+      resp = await requestSummary(auth);
+    }
+
+    if (!resp.ok) return undefined;
+    const json = (await resp.json().catch(() => null)) as {
+      quoteSummary?: {result?: Array<YahooSummaryEpsShape | null> | null} | null;
+    } | null;
+    const first = json?.quoteSummary?.result?.[0];
+    return first ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function getEdgeCache(): Cache | null {
   try {
     if (typeof caches === 'undefined') return null;
@@ -2385,9 +2521,9 @@ async function fetchFastUsValuationPercentile(
     waitUntil?: (promise: Promise<unknown>) => void;
   } = {},
 ): Promise<KrValuationPercentileItem> {
-  const cacheKey = `us-val-pct:${reutersCode}`;
   const useEdgeCache = Boolean(opts.useEdgeCache);
   const subrequestSafe = Boolean(opts.subrequestSafe);
+  const cacheKey = `us-val-pct:${subrequestSafe ? 'safe' : 'full'}:${reutersCode}`;
   const cached = await getCachedOrEdge<KrValuationPercentileItem>(cacheKey, useEdgeCache);
   if (cached) return cached;
 
@@ -2406,28 +2542,38 @@ async function fetchFastUsValuationPercentile(
 
   try {
     const encCode = encodeURIComponent(reutersCode);
-    const [ohlcvMax, secRows, finAResp, basicResp] = await Promise.all([
-      fetchNaverOHLCV(reutersCode, 'max', '1d', {
-        subrequestSafe,
-        skipSupplement: subrequestSafe,
-        useEdgeCache,
-        waitUntil: opts.waitUntil,
-      }).catch(() => null),
-      subrequestSafe
-        ? Promise.resolve([])
-        : fetchSecAnnualRows(reutersCode, () => null).catch(() => []),
-      fetch(`https://api.stock.naver.com/stock/${encCode}/finance/annual`, {
-        headers: NAVER_HEADERS,
-        signal: timeoutSignal(5500),
-      }).catch(() => null),
-      fetch(`https://api.stock.naver.com/stock/${encCode}/basic`, {
-        headers: NAVER_HEADERS,
-        signal: timeoutSignal(4500),
-      }).catch(() => null),
-    ]);
+    const [ohlcvSettled, secSettled, finASettled, basicSettled, yahooSettled] =
+      await Promise.allSettled([
+        fetchNaverOHLCV(reutersCode, 'max', '1d', {
+          subrequestSafe,
+          skipSupplement: subrequestSafe,
+          useEdgeCache,
+          waitUntil: opts.waitUntil,
+        }),
+        subrequestSafe
+          ? Promise.resolve([])
+          : fetchSecAnnualRows(reutersCode, () => null),
+        fetch(`https://api.stock.naver.com/stock/${encCode}/finance/annual`, {
+          headers: NAVER_HEADERS,
+          signal: timeoutSignal(5500),
+        }),
+        fetch(`https://api.stock.naver.com/stock/${encCode}/basic`, {
+          headers: NAVER_HEADERS,
+          signal: timeoutSignal(4500),
+        }),
+        !subrequestSafe
+          ? fetchYahooSummaryForEps(toYahooTicker(reutersCode))
+          : Promise.resolve(undefined),
+      ]);
+
+    const ohlcvMax = ohlcvSettled.status === 'fulfilled' ? ohlcvSettled.value : null;
+    const secRows = secSettled.status === 'fulfilled' ? secSettled.value : [];
+    const finAResp = finASettled.status === 'fulfilled' ? finASettled.value : null;
+    const basicResp = basicSettled.status === 'fulfilled' ? basicSettled.value : null;
+    const yahooSummary = yahooSettled.status === 'fulfilled' ? yahooSettled.value : undefined;
 
     const rawBars = ohlcvMax?.bars ?? [];
-    const basicJson = basicResp && basicResp.ok ? await basicResp.json() : null;
+    const basicJson = basicResp && basicResp.ok ? await basicResp.json().catch(() => null) : null;
     const infoMap = new Map<string, string>();
     for (const item of basicJson?.stockItemTotalInfos ?? []) {
       if (item?.code && item?.value !== undefined) {
@@ -2524,7 +2670,7 @@ async function fetchFastUsValuationPercentile(
     const usEpsPair = extractUsEpsPair({
       annualEntries,
       basicInfoMap: infoMap,
-      yahooSummary: (basicJson ?? undefined) as YahooSummaryEpsShape | undefined,
+      yahooSummary,
     });
     const epsFields = computeEpsGrowthFields(usEpsPair.prevEps, usEpsPair.estEps);
 

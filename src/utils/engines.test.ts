@@ -59,9 +59,11 @@ import {
   empiricalMidRankPercentile,
   extractEpsPairFromAnnualEntries,
   extractUsEpsPair,
+  fetchYahooSummaryForEps,
   handleApiRequest,
   normalizeSymbolInput,
   parseKoreanNumber,
+  resetYahooAuthCache,
   toYahooTicker,
 } from '../api/marketApi';
 import {onRequest as pagesOnRequest} from '../../functions/api/[[path]]';
@@ -1487,6 +1489,258 @@ test('calcEpsGrowth handles all 5 statuses, sorting keeps NO_DATA at bottom, and
   assert.equal(snapMapped[1].epsStatus, 'NO_DATA');
   assert.equal(snapMapped[1].prevEps, null);
 });
+
+test('Yahoo cookie+crumb helper & /api/batch-us-valuation extract estEps only when !subrequestSafe and fail safely', async () => {
+  const origFetch = globalThis.fetch;
+  resetYahooAuthCache();
+
+  const seenUrls: string[] = [];
+  const seenHeaders: Array<{url: string; cookie: string | null; ua: string | null}> = [];
+  let crumbVersion = 1;
+  let forceFirstSummary401 = false;
+  let yahooFailureMode: 'none' | '404' | 'throw' = 'none';
+
+  const naverDailyBars = Array.from({length: 30}, (_, idx) => {
+    const dt = new Date(Date.UTC(2024, 0, 2 + idx));
+    const ymd = dt.toISOString().slice(0, 10).replace(/-/g, '');
+    return {
+      localDate: ymd,
+      openPrice: 180 + idx,
+      highPrice: 182 + idx,
+      lowPrice: 179 + idx,
+      closePrice: 180 + idx,
+      accumulatedTradingVolume: 1_000_000,
+    };
+  });
+
+  const makeNaverAnnualJson = () => ({
+    trTitleList: [
+      {key: '202312', isConsensus: 'N'},
+      {key: '202412', isConsensus: 'N'},
+    ],
+    rowList: [
+      {
+        title: 'PER',
+        columns: {
+          '202312': {value: '28.0'},
+          '202412': {value: '25.0'},
+        },
+      },
+      {
+        title: 'PBR',
+        columns: {
+          '202312': {value: '40.0'},
+          '202412': {value: '42.0'},
+        },
+      },
+    ],
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    seenUrls.push(url);
+    const hdrs = new Headers(init?.headers);
+    seenHeaders.push({
+      url,
+      cookie: hdrs.get('Cookie'),
+      ua: hdrs.get('User-Agent'),
+    });
+
+    if (url === 'https://fc.yahoo.com') {
+      return new Response('', {
+        status: 404,
+        headers: {'set-cookie': `A3=cookie_v${crumbVersion}; Expires=Wed, 21 Oct 2030 07:28:00 GMT; Path=/`},
+      });
+    }
+    if (url === 'https://query1.finance.yahoo.com/v1/test/getcrumb') {
+      return new Response(`crumb_v${crumbVersion}`, {status: 200});
+    }
+    if (url.startsWith('https://query1.finance.yahoo.com/v10/finance/quoteSummary/')) {
+      if (yahooFailureMode === '404') {
+        return new Response('Not Found', {status: 404});
+      }
+      if (yahooFailureMode === 'throw') {
+        throw new Error('Yahoo network timeout');
+      }
+      if (forceFirstSummary401) {
+        forceFirstSummary401 = false;
+        crumbVersion = 2;
+        return new Response('Unauthorized', {status: 401});
+      }
+      return new Response(
+        JSON.stringify({
+          quoteSummary: {
+            result: [
+              {
+                earningsTrend: {
+                  trend: [
+                    {
+                      period: '0y',
+                      earningsEstimate: {
+                        avg: {raw: 8.4},
+                        yearAgoEps: {raw: 7.0},
+                      },
+                    },
+                  ],
+                },
+                defaultKeyStatistics: {
+                  trailingEps: {raw: 7.0},
+                  forwardEps: {raw: 9.1},
+                },
+              },
+            ],
+          },
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}},
+      );
+    }
+
+    if (url.includes('api.stock.naver.com/chart/foreign/item/')) {
+      return new Response(JSON.stringify(naverDailyBars), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.includes('/finance/annual')) {
+      return new Response(JSON.stringify(makeNaverAnnualJson()), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.includes('/basic')) {
+      return new Response(
+        JSON.stringify({
+          closePrice: '200.00',
+          stockItemTotalInfos: [
+            {code: 'per', value: '28.5'},
+            {code: 'pbr', value: '42.0'},
+            {code: 'eps', value: '7.00'},
+            {code: 'bps', value: '4.76'},
+          ],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}},
+      );
+    }
+    if (url.includes('sec.gov/')) {
+      return new Response('{}', {status: 404});
+    }
+    return new Response('{}', {status: 404});
+  }) as typeof fetch;
+
+  try {
+    // 1. Direct helper: fetches cookie+crumb, sends them, and caches for second call
+    const s1 = await fetchYahooSummaryForEps('AAPL');
+    assert.ok(s1);
+    assert.equal(
+      seenUrls.filter((u) => u === 'https://fc.yahoo.com').length,
+      1,
+    );
+    assert.equal(
+      seenUrls.filter((u) => u === 'https://query1.finance.yahoo.com/v1/test/getcrumb').length,
+      1,
+    );
+    const firstSummaryCall = seenHeaders.find((h) => h.url.includes('/quoteSummary/AAPL'));
+    assert.ok(firstSummaryCall?.cookie?.includes('A3=cookie_v1'));
+    assert.ok(firstSummaryCall?.ua?.includes('Mozilla/5.0'));
+    assert.ok(firstSummaryCall?.url.includes('crumb=crumb_v1'));
+
+    // Cached reuse
+    await fetchYahooSummaryForEps('MSFT');
+    assert.equal(
+      seenUrls.filter((u) => u === 'https://fc.yahoo.com').length,
+      1,
+    );
+
+    // 2. 401 invalidates cache & re-issues cookie+crumb once
+    forceFirstSummary401 = true;
+    const sRetry = await fetchYahooSummaryForEps('NVDA');
+    assert.ok(sRetry);
+    assert.equal(
+      seenUrls.filter((u) => u === 'https://fc.yahoo.com').length,
+      2,
+    );
+    const nvdaCalls = seenHeaders.filter((h) => h.url.includes('/quoteSummary/NVDA'));
+    assert.equal(nvdaCalls.length, 2);
+    assert.ok(nvdaCalls[1].url.includes('crumb=crumb_v2'));
+
+    // 3. subrequestSafe=true NEVER calls Yahoo Finance APIs
+    const urlsBeforeSafe = seenUrls.length;
+    const safeResp = await handleApiRequest(
+      new Request('https://example.com/api/batch-us-valuation', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({symbols: ['MSFT.O']}),
+      }),
+      {subrequestSafe: true},
+    );
+    assert.equal(safeResp.status, 200);
+    const safeJson = (await safeResp.json()) as {
+      results: Record<string, {perPct: number | null; prevEps: number | null; estEps: number | null; epsStatus: string}>;
+    };
+    const safeNewUrls = seenUrls.slice(urlsBeforeSafe);
+    assert.equal(
+      safeNewUrls.some((u) => u.includes('yahoo.com')),
+      false,
+    );
+    assert.equal(safeJson.results['MSFT.O'].estEps, null);
+    assert.equal(safeJson.results['MSFT.O'].epsStatus, 'NO_DATA');
+    assert.ok(safeJson.results['MSFT.O'].perPct !== null);
+
+    // 4. subrequestSafe=false fetches Yahoo quoteSummary (mapping BRKb -> BRK-B via toYahooTicker) and populates estEps & epsGrowthPct
+    const fullResp = await handleApiRequest(
+      new Request('https://example.com/api/batch-us-valuation', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({symbols: ['BRKb.N']}),
+      }),
+      {subrequestSafe: false},
+    );
+    assert.equal(fullResp.status, 200);
+    const fullJson = (await fullResp.json()) as {
+      results: Record<
+        string,
+        {
+          perPct: number | null;
+          pbrPct: number | null;
+          prevEps: number | null;
+          estEps: number | null;
+          epsGrowthPct: number | null;
+          epsStatus: string;
+        }
+      >;
+    };
+    const brk = fullJson.results['BRKb.N'];
+    assert.ok(seenUrls.some((u) => u.includes('/quoteSummary/BRK-B?')));
+    assert.ok(brk.perPct !== null);
+    assert.ok(brk.pbrPct !== null);
+    assert.equal(brk.estEps, 8.4);
+    assert.equal(brk.epsStatus, 'NORMAL');
+    assert.ok(brk.epsGrowthPct !== null);
+
+    // 5. Yahoo 404/timeout fails gracefully without breaking valuation or prevEps
+    yahooFailureMode = '404';
+    const failResp = await handleApiRequest(
+      new Request('https://example.com/api/batch-us-valuation', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({symbols: ['GOOGL.O']}),
+      }),
+      {subrequestSafe: false},
+    );
+    assert.equal(failResp.status, 200);
+    const failJson = (await failResp.json()) as {
+      results: Record<string, {perPct: number | null; pbrPct: number | null; estEps: number | null; epsStatus: string}>;
+    };
+    assert.ok(failJson.results['GOOGL.O'].perPct !== null);
+    assert.ok(failJson.results['GOOGL.O'].pbrPct !== null);
+    assert.equal(failJson.results['GOOGL.O'].estEps, null);
+    assert.equal(failJson.results['GOOGL.O'].epsStatus, 'NO_DATA');
+  } finally {
+    resetYahooAuthCache();
+    globalThis.fetch = origFetch;
+  }
+});
+
 
 
 
