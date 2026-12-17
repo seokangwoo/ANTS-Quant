@@ -31,6 +31,32 @@ export function formatPct(
   return `${sign}${value.toFixed(digits)}%`;
 }
 
+export function formatSignedBandPos(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  const rounded = Math.abs(value) < 0.05 ? 0 : Number(value.toFixed(1));
+  if (rounded === 0) return '0.0%';
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}%`;
+}
+
+export function getSignedBandColorClass(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 'text-slate-400 dark:text-slate-500';
+  }
+  if (value < -100) {
+    return 'inline-block px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold';
+  }
+  if (value <= -50) {
+    return 'text-emerald-600 dark:text-emerald-400 font-semibold';
+  }
+  if (value > 100) {
+    return 'inline-block px-1 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold';
+  }
+  if (value >= 50) {
+    return 'text-rose-600 dark:text-rose-400 font-semibold';
+  }
+  return 'text-slate-700 dark:text-slate-200';
+}
+
 export function formatVolume(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   const abs = Math.abs(value);

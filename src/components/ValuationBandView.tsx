@@ -24,7 +24,9 @@ import {
   formatEokWon,
   formatPct,
   formatPrice,
+  formatSignedBandPos,
   getCandleColors,
+  getSignedBandColorClass,
   type CandlePaletteMode,
 } from '../utils/formatters';
 import {getAppThemeSpec, type AppThemeId} from '../utils/themes';
@@ -755,9 +757,18 @@ export const ValuationBandView: React.FC<ValuationBandViewProps> = ({
           </div>
 
           <div className="px-3.5 sm:px-4 py-3 bg-white dark:bg-[#0D1219] col-span-2 lg:col-span-1">
-            <div className="text-[11px] text-slate-500">밴드 백분위 · 컨센서스 목표가</div>
-            <div className="text-base font-mono font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
-              {s.bandPercentilePct !== null ? `${s.bandPercentilePct.toFixed(1)}%` : '—'}
+            <div className="text-[11px] text-slate-500">밴드 위치 (-100~+100%) · 목표가</div>
+            <div className="text-base font-mono font-bold tabular-nums mt-0.5">
+              <span
+                className={
+                  s.bandPercentilePct !== null &&
+                  (s.bandPercentilePct < -100 || s.bandPercentilePct > 100 || s.bandPercentilePct <= -50 || s.bandPercentilePct >= 50)
+                    ? getSignedBandColorClass(s.bandPercentilePct)
+                    : 'text-slate-900 dark:text-white'
+                }
+              >
+                {formatSignedBandPos(s.bandPercentilePct)}
+              </span>
             </div>
             <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
               목표가 {formatPrice(s.targetPrice, effCurrency)}

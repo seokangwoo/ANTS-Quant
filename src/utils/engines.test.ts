@@ -10,9 +10,11 @@ import {
 import {DEFAULT_BACKTEST_CONFIG, runSlopeBacktest} from './backtestEngine';
 import {
   buildValuationPercentileLookup,
+  calcBandSignedPosition,
   computeSegmentValuationDetail,
   computeValuationBands,
   parseCustomMultiples,
+  trimBarsToAnnualHistory,
   type FundamentalsPayload,
 } from './valuationBandEngine';
 import {getDefaultSortDirection, sortSegments} from './segmentSort';
@@ -24,6 +26,7 @@ import {
   calcEpsGrowth,
   chunkItems,
   computeRegOverlayPercentile,
+  computeScannerValuationStats,
   DEFAULT_SCAN_CHUNK_SIZE,
   fetchWithRetry,
   filterMarketCandidates,
@@ -47,7 +50,7 @@ import {
   buildAnalysisContextJson,
   buildAnalysisContextMarkdown,
 } from './contextExporter';
-import {formatUsdScale} from './formatters';
+import {formatSignedBandPos, formatUsdScale} from './formatters';
 import {
   APP_THEMES,
   getAppThemeSpec,
@@ -1740,6 +1743,141 @@ test('Yahoo cookie+crumb helper & /api/batch-us-valuation extract estEps only wh
     globalThis.fetch = origFetch;
   }
 });
+
+test('calcBandSignedPosition uses unclamped -100~+100 scale, matches scanner vs ValuationBandView to the decimal, and sorts signed values cleanly', () => {
+  // 1. Core calcBandSignedPosition cases: low=-100, mid=0, high=+100, breakouts=-150/+200, invalid=null
+  assert.equal(calcBandSignedPosition(10, 10, 20), -100);
+  assert.equal(calcBandSignedPosition(15, 10, 20), 0);
+  assert.equal(calcBandSignedPosition(20, 10, 20), 100);
+  assert.equal(calcBandSignedPosition(7.5, 10, 20), -150);
+  assert.equal(calcBandSignedPosition(25, 10, 20), 200);
+  assert.equal(calcBandSignedPosition(15, 20, 10), null);
+  assert.equal(calcBandSignedPosition(15, 10, 10), null);
+  assert.equal(calcBandSignedPosition(Number.NaN, 10, 20), null);
+  assert.equal(calcBandSignedPosition(15, Number.POSITIVE_INFINITY, 20), null);
+
+  // Formatting helper
+  assert.equal(formatSignedBandPos(-150), '-150.0%');
+  assert.equal(formatSignedBandPos(-0.02), '0.0%');
+  assert.equal(formatSignedBandPos(0), '0.0%');
+  assert.equal(formatSignedBandPos(42.5), '+42.5%');
+  assert.equal(formatSignedBandPos(200), '+200.0%');
+  assert.equal(formatSignedBandPos(null), '—');
+
+  // 2. Decimal-identical parity between computeScannerValuationStats (scanner) and computeValuationBands (band view)
+  const bars: OHLCVBar[] = [];
+  for (let yr = 2020; yr <= 2026; yr++) {
+    for (let m = 1; m <= 12; m++) {
+      const ymd = `${yr}-${String(m).padStart(2, '0')}-15`;
+      const t = Math.floor(Date.parse(`${ymd}T00:00:00Z`) / 1000);
+      // Last bar jumps sharply above historical bands to test unclamped > +100% breakout parity
+      const isLast = yr === 2026 && m === 12;
+      const c = isLast ? 520 : 120 + (yr - 2020) * 18 + Math.sin(m) * 8;
+      bars.push({time: t, dateLabel: ymd, open: c, high: c, low: c, close: c, volume: 10000});
+    }
+  }
+
+  const annualEntries = [
+    {periodKey: '202212', date: '2022-12-31', isConsensus: false, eps: 10, bps: 80},
+    {periodKey: '202412', date: '2024-12-31', isConsensus: false, eps: 14, bps: 100},
+    {periodKey: '202512', date: '2025-12-31', isConsensus: false, eps: 16, bps: 115},
+    {periodKey: '202612', date: '2026-12-31', isConsensus: true, eps: 20, bps: 130},
+  ];
+
+  const payload: FundamentalsPayload = {
+    symbol: 'PARITY',
+    market: 'KR',
+    name: '일치테스트',
+    currency: 'KRW',
+    isEtfOrIndex: false,
+    currentSnapshot: {
+      price: bars[bars.length - 1].close,
+      per: 99, // Verify alignedCurrentMultiple uses chart interpolation consistently
+      eps: 1,
+      forwardPer: null,
+      forwardEps: null,
+      pbr: 99,
+      bps: 1,
+      dividendYield: null,
+      dps: null,
+      targetPrice: null,
+      recommMean: null,
+    },
+    officialMultiples: {per: [], pbr: []},
+    monthlySeries: [],
+    annual: annualEntries.map((a) => ({
+      ...a,
+      revenue: null,
+      operatingIncome: null,
+      netIncome: null,
+      roe: null,
+      per: null,
+      pbr: null,
+      evEbitda: null,
+      dividendYield: null,
+      dps: null,
+    })),
+    quarterly: [],
+  };
+
+  const trimmed = trimBarsToAnnualHistory(bars, payload);
+  const bandPer = computeValuationBands(trimmed, payload, {
+    indicator: 'PER',
+    alignMode: 'annual_linear',
+    multipleMethod: 'mean_sigma',
+    customMultiplesInput: '',
+    extendConsensus: true,
+  });
+  const bandPbr = computeValuationBands(trimmed, payload, {
+    indicator: 'PBR',
+    alignMode: 'annual_linear',
+    multipleMethod: 'mean_sigma',
+    customMultiplesInput: '',
+    extendConsensus: true,
+  });
+
+  const scanPer = computeScannerValuationStats(bars, annualEntries, 'PER');
+  const scanPbr = computeScannerValuationStats(bars, annualEntries, 'PBR');
+
+  assert.equal(scanPer.pct, bandPer.summary.bandPercentilePct);
+  assert.equal(scanPer.mult, bandPer.summary.alignedCurrentMultiple);
+  assert.equal(scanPbr.pct, bandPbr.summary.bandPercentilePct);
+  assert.equal(scanPbr.mult, bandPbr.summary.alignedCurrentMultiple);
+  assert.ok((scanPer.pct ?? 0) > 100); // Unclamped upper breakout verified!
+
+  // 3. Sorting signed perPct values (-150 < -100 < 0 < +100 < +200, null always at bottom)
+  const base: Omit<SortableScannedLike, 'symbol' | 'name' | 'perPct'> = {
+    closePrice: 10000,
+    marketCap: 1000,
+    position: 'LONG',
+    totalReturnPct: 10,
+    alphaPct: 5,
+    activeSlopePct: 0.1,
+    activeRSquared: 0.8,
+    pbrPct: 0,
+    regOverlayPct: 50,
+    rvol: 1,
+    winRatePct: 50,
+    mddPct: -5,
+  };
+  const signedRows: SortableScannedLike[] = [
+    {...base, symbol: 'TOP', name: '초고평가', perPct: 200},
+    {...base, symbol: 'NULL', name: '미산출', perPct: null},
+    {...base, symbol: 'MID', name: '중간', perPct: 0},
+    {...base, symbol: 'LOW_OUT', name: '초저평가', perPct: -150},
+    {...base, symbol: 'LOW', name: '하단', perPct: -100},
+    {...base, symbol: 'HIGH', name: '상단', perPct: 100},
+  ];
+  assert.deepEqual(
+    sortScannedRows(signedRows, 'perPct', true).map((r) => r.symbol),
+    ['LOW_OUT', 'LOW', 'MID', 'HIGH', 'TOP', 'NULL'],
+  );
+  assert.deepEqual(
+    sortScannedRows(signedRows, 'perPct', false).map((r) => r.symbol),
+    ['TOP', 'HIGH', 'MID', 'LOW', 'LOW_OUT', 'NULL'],
+  );
+});
+
 
 
 

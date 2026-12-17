@@ -284,6 +284,26 @@ export function parseCustomMultiples(raw: string): number[] {
   return Array.from(new Set(nums)).slice(0, 6).sort((a, b) => a - b);
 }
 
+export function calcBandSignedPosition(
+  value: number,
+  lowBand: number,
+  highBand: number,
+): number | null {
+  if (
+    !Number.isFinite(value) ||
+    !Number.isFinite(lowBand) ||
+    !Number.isFinite(highBand) ||
+    highBand <= lowBand
+  ) {
+    return null;
+  }
+  const mid = (lowBand + highBand) / 2;
+  const halfSpan = (highBand - lowBand) / 2;
+  if (halfSpan <= 0 || !Number.isFinite(halfSpan)) return null;
+  const pct = Number((((value - mid) / halfSpan) * 100).toFixed(1));
+  return pct === 0 ? 0 : pct;
+}
+
 function computeZoneLabel(
   price: number | null,
   bandValues: number[],
@@ -298,8 +318,7 @@ function computeZoneLabel(
   }
   const minV = sorted[0];
   const maxV = sorted[sorted.length - 1];
-  const pct =
-    maxV > minV ? Math.max(0, Math.min(100, ((price - minV) / (maxV - minV)) * 100)) : 50;
+  const pct = calcBandSignedPosition(price, minV, maxV);
 
   if (currentSigma !== null && Number.isFinite(currentSigma)) {
     const sigStr = `${currentSigma >= 0 ? '+' : ''}${currentSigma.toFixed(2)}σ`;
@@ -312,9 +331,10 @@ function computeZoneLabel(
 
   if (price <= minV) return {label: '최저 밴드 하회 (극단 저평가)', percentilePct: pct};
   if (price >= maxV) return {label: '최고 밴드 상회 (고평가)', percentilePct: pct};
-  if (pct < 25) return {label: '하단 밴드 (저평가 구간)', percentilePct: pct};
-  if (pct < 55) return {label: '중하단 (적정 ~ 완만 저평가)', percentilePct: pct};
-  if (pct < 80) return {label: '중상단 (적정 ~ 완만 할증)', percentilePct: pct};
+  if (pct === null) return {label: '단일 밴드 (산출 불가)', percentilePct: null};
+  if (pct < -50) return {label: '하단 밴드 (저평가 구간)', percentilePct: pct};
+  if (pct < 10) return {label: '중하단 (적정 ~ 완만 저평가)', percentilePct: pct};
+  if (pct < 60) return {label: '중상단 (적정 ~ 완만 할증)', percentilePct: pct};
   return {label: '상단 밴드 (고평가 구간)', percentilePct: pct};
 }
 
@@ -1066,4 +1086,82 @@ export function computeSegmentValuationDetail(
     end,
   };
 }
+
+export interface ScannerAnnualEntry {
+  periodKey: string;
+  date: string;
+  isConsensus: boolean;
+  eps: number | null;
+  bps: number | null;
+}
+
+/**
+ * Shared scanner & band-view valuation calculation using the exact default
+ * ValuationBandView configuration (annual_linear, mean_sigma, extendConsensus=true, all window).
+ */
+export function computeScannerValuationStats(
+  rawBars: OHLCVBar[],
+  annualEntries: ReadonlyArray<ScannerAnnualEntry>,
+  indicator: ValuationIndicator,
+): {pct: number | null; mult: number | null} {
+  if (rawBars.length === 0 || annualEntries.length === 0) {
+    return {pct: null, mult: null};
+  }
+  const annual: FundamentalPeriod[] = annualEntries.map((a) => ({
+    periodKey: a.periodKey,
+    date: a.date,
+    isConsensus: a.isConsensus,
+    revenue: null,
+    operatingIncome: null,
+    netIncome: null,
+    roe: null,
+    eps: a.eps,
+    bps: a.bps,
+    per: null,
+    pbr: null,
+    evEbitda: null,
+    dividendYield: null,
+    dps: null,
+  }));
+
+  const payload: FundamentalsPayload = {
+    symbol: '',
+    market: 'KR',
+    name: '',
+    currency: 'KRW',
+    isEtfOrIndex: false,
+    currentSnapshot: {
+      price: rawBars[rawBars.length - 1]?.close ?? null,
+      per: null,
+      eps: null,
+      forwardPer: null,
+      forwardEps: null,
+      pbr: null,
+      bps: null,
+      dividendYield: null,
+      dps: null,
+      targetPrice: null,
+      recommMean: null,
+    },
+    officialMultiples: {per: [], pbr: []},
+    monthlySeries: [],
+    annual,
+    quarterly: [],
+  };
+
+  const trimmed = trimBarsToAnnualHistory(rawBars, payload);
+  const res = computeValuationBands(trimmed, payload, {
+    indicator,
+    alignMode: 'annual_linear',
+    multipleMethod: 'mean_sigma',
+    customMultiplesInput: '',
+    extendConsensus: true,
+  });
+
+  return {
+    pct: res.summary.bandPercentilePct,
+    mult: res.summary.alignedCurrentMultiple,
+  };
+}
+
 

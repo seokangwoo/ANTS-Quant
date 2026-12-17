@@ -1,4 +1,5 @@
 // Pure Web-Standard API router & market data engine (runs identically on Node.js Express and Cloudflare Pages Functions)
+import {computeScannerValuationStats} from '../utils/valuationBandEngine';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ITEMS = 8000;
@@ -1972,80 +1973,6 @@ export function empiricalMidRankPercentile(values: number[], target: number): nu
   return Math.max(0, Math.min(100, (midRank / n) * 100));
 }
 
-function computeKrAnnualPercentileForSeries(
-  bars: NormalizedOHLCVBar[],
-  anchors: Array<{ts: number; val: number}>,
-): {pct: number | null; mult: number | null} {
-  if (bars.length === 0 || anchors.length === 0) return {pct: null, mult: null};
-
-  const dailyCount = bars.length;
-  const mapTsToBarIndex = (ts: number): number => {
-    if (dailyCount <= 1) return 0;
-    if (ts <= bars[0].time) {
-      return (ts - bars[0].time) / 86400;
-    }
-    if (ts >= bars[dailyCount - 1].time) {
-      return dailyCount - 1 + (ts - bars[dailyCount - 1].time) / 86400;
-    }
-    let lo = 0;
-    let hi = dailyCount - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (bars[mid].time <= ts) lo = mid;
-      else hi = mid - 1;
-    }
-    const next = Math.min(dailyCount - 1, lo + 1);
-    const span = bars[next].time - bars[lo].time;
-    if (span <= 0) return lo;
-    return lo + (ts - bars[lo].time) / span;
-  };
-
-  const indexed = anchors.map((a) => ({...a, barIdx: mapTsToBarIndex(a.ts)}));
-  const firstTs = indexed[0].ts;
-
-  const resolveAt = (barIdx: number, ts: number): number | null => {
-    if (ts < firstTs - 370 * 86400) return null;
-    if (indexed.length === 1) return indexed[0].val > 0 ? indexed[0].val : null;
-    if (barIdx <= indexed[0].barIdx) return indexed[0].val > 0 ? indexed[0].val : null;
-    const last = indexed[indexed.length - 1];
-    if (barIdx >= last.barIdx) return last.val > 0 ? last.val : null;
-    let lo = 0;
-    let hi = indexed.length - 1;
-    while (lo < hi - 1) {
-      const mid = (lo + hi) >> 1;
-      if (indexed[mid].barIdx <= barIdx) lo = mid;
-      else hi = mid;
-    }
-    const a0 = indexed[lo];
-    const a1 = indexed[lo + 1];
-    if (a0.val <= 0 || a1.val <= 0) return null;
-    const span = a1.barIdx - a0.barIdx;
-    if (span <= 1e-6) return a1.val;
-    const w = Math.max(0, Math.min(1, (barIdx - a0.barIdx) / span));
-    return a0.val * (1 - w) + a1.val * w;
-  };
-
-  const multiples: number[] = [];
-  let latestMult: number | null = null;
-  for (let i = 0; i < bars.length; i++) {
-    const metric = resolveAt(i, bars[i].time);
-    if (metric !== null && metric > 0 && bars[i].close > 0) {
-      const m = bars[i].close / metric;
-      if (Number.isFinite(m) && m > 0) {
-        multiples.push(m);
-        latestMult = m;
-      }
-    }
-  }
-  if (multiples.length === 0 || latestMult === null) {
-    return {pct: null, mult: null};
-  }
-  return {
-    pct: empiricalMidRankPercentile(multiples, latestMult),
-    mult: latestMult,
-  };
-}
-
 async function fetchFastKrValuationPercentile(
   code: string,
   encparam: string | null,
@@ -2165,22 +2092,8 @@ async function fetchFastKrValuationPercentile(
       return fallback;
     }
 
-    const firstAnnualMs = Date.parse(`${annualEntries[0].date}T00:00:00Z`);
-    const cutoff = Number.isFinite(firstAnnualMs) ? Math.floor(firstAnnualMs / 1000) - 365 * 86400 : 0;
-    const slicedBars = cutoff > 0 ? rawBars.filter((b) => b.time >= cutoff) : rawBars;
-    const bars = slicedBars.length >= 20 ? slicedBars : rawBars;
-
-    const toAnchors = (field: 'eps' | 'bps') =>
-      annualEntries
-        .filter((a) => a[field] !== null && Number.isFinite(a[field]))
-        .map((a) => ({
-          ts: Math.floor(Date.parse(`${a.date}T00:00:00Z`) / 1000),
-          val: a[field] as number,
-        }))
-        .filter((a) => Number.isFinite(a.ts));
-
-    const perOut = computeKrAnnualPercentileForSeries(bars, toAnchors('eps'));
-    const pbrOut = computeKrAnnualPercentileForSeries(bars, toAnchors('bps'));
+    const perOut = computeScannerValuationStats(rawBars, annualEntries, 'PER');
+    const pbrOut = computeScannerValuationStats(rawBars, annualEntries, 'PBR');
 
     let snapPer: number | null = null;
     let snapPbr: number | null = null;
@@ -2689,31 +2602,8 @@ async function fetchFastUsValuationPercentile(
       return fallback;
     }
 
-    const firstAnnualMs = Date.parse(`${annualEntries[0].date}T00:00:00Z`);
-    const cutoff = Number.isFinite(firstAnnualMs) ? Math.floor(firstAnnualMs / 1000) - 365 * 86400 : 0;
-    const slicedBars = cutoff > 0 ? rawBars.filter((b) => b.time >= cutoff) : rawBars;
-    const bars = slicedBars.length >= 20 ? slicedBars : rawBars;
-
-    const toAnchors = (field: 'eps' | 'bps') => {
-      const list = annualEntries
-        .filter((a) => a[field] !== null && Number.isFinite(a[field]))
-        .map((a) => ({
-          ts: Math.floor(Date.parse(`${a.date}T00:00:00Z`) / 1000),
-          val: a[field] as number,
-        }))
-        .filter((a) => Number.isFinite(a.ts));
-      const snapVal = field === 'eps' ? snapEps : snapBps;
-      if (bars.length > 0 && snapVal !== null && snapVal > 0 && list.length > 0) {
-        const lastBar = bars[bars.length - 1];
-        if (lastBar.time > list[list.length - 1].ts) {
-          list.push({ts: lastBar.time, val: snapVal});
-        }
-      }
-      return list;
-    };
-
-    const perOut = computeKrAnnualPercentileForSeries(bars, toAnchors('eps'));
-    const pbrOut = computeKrAnnualPercentileForSeries(bars, toAnchors('bps'));
+    const perOut = computeScannerValuationStats(rawBars, annualEntries, 'PER');
+    const pbrOut = computeScannerValuationStats(rawBars, annualEntries, 'PBR');
     const firstYr = annualEntries[0].periodKey.slice(0, 4);
     const lastEntry = annualEntries[annualEntries.length - 1];
     const annualSpan = `${firstYr}~${lastEntry.periodKey.slice(0, 4)}${lastEntry.isConsensus ? 'E' : ''}`;

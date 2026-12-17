@@ -11,6 +11,11 @@ import {
   runSlopeBacktest,
   type BacktestConfig,
 } from './backtestEngine';
+export {
+  calcBandSignedPosition,
+  computeScannerValuationStats,
+  type ScannerAnnualEntry,
+} from './valuationBandEngine';
 
 export interface RegOverlayPercentileResult {
   regOverlayPct: number | null;

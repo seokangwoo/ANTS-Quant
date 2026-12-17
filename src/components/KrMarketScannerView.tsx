@@ -39,8 +39,10 @@ import {
   formatEokWon,
   formatPct,
   formatPrice,
+  formatSignedBandPos,
   formatUsdScale,
   getCandleColors,
+  getSignedBandColorClass,
   intervalToKorean,
   rangeToLabel,
   type CandlePaletteMode,
@@ -76,8 +78,8 @@ const SCAN_SORT_OPTIONS: ReadonlyArray<{
   {key: 'alphaPct', label: '알파(%p)', align: 'right', pad: 'px-2'},
   {key: 'activeSlopePct', label: '기울기(%/봉)', align: 'right', pad: 'px-2'},
   {key: 'activeRSquared', label: 'R²', align: 'right', pad: 'px-2'},
-  {key: 'perPct', label: 'PER 분위', align: 'right', pad: 'px-2'},
-  {key: 'pbrPct', label: 'PBR 분위', align: 'right', pad: 'px-2'},
+  {key: 'perPct', label: 'PER 위치', align: 'right', pad: 'px-2'},
+  {key: 'pbrPct', label: 'PBR 위치', align: 'right', pad: 'px-2'},
   {key: 'epsGrowthPct', label: 'EPS성장(E)', align: 'right', pad: 'px-2'},
   {key: 'regOverlayPct', label: 'Reg 분위', align: 'right', pad: 'px-2'},
   {key: 'rvol', label: 'RVOL', align: 'right', pad: 'px-2'},
@@ -670,8 +672,8 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
       if (signalFilter === 'ALPHA') return r.alphaPct > 0;
       if (signalFilter === 'UNDERVALUED') {
         return (
-          (r.perPct !== null && r.perPct <= 30) ||
-          (r.pbrPct !== null && r.pbrPct <= 30)
+          (r.perPct !== null && r.perPct <= -40) ||
+          (r.pbrPct !== null && r.pbrPct <= -40)
         );
       }
       if (signalFilter === 'REG_LOW') {
@@ -1047,7 +1049,7 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                   {id: 'LONG', label: 'LONG 포지션'},
                   {id: 'SHORT', label: 'SHORT 포지션'},
                   {id: 'ALPHA', label: '알파 > 0'},
-                  {id: 'UNDERVALUED', label: '저PER·PBR (≤30%)'},
+                  {id: 'UNDERVALUED', label: '저PER·PBR (≤-40%)'},
                   {id: 'REG_LOW', label: 'Reg 하단 (≤25%)'},
                 ] as const
               ).map((f) => (
@@ -1184,15 +1186,19 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                     {/* Quant & Percentile Summary Grid */}
                     <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono tabular-nums">
                       <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
-                        <div className="text-[10px] font-sans text-slate-500">PER 분위</div>
-                        <div className={getPctColorClass(row.perPct)}>
-                          {row.perPct !== null ? `${row.perPct.toFixed(1)}%` : '—'}
+                        <div className="text-[10px] font-sans text-slate-500">PER 위치</div>
+                        <div>
+                          <span className={getSignedBandColorClass(row.perPct)}>
+                            {formatSignedBandPos(row.perPct)}
+                          </span>
                         </div>
                       </div>
                       <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
-                        <div className="text-[10px] font-sans text-slate-500">PBR 분위</div>
-                        <div className={getPctColorClass(row.pbrPct)}>
-                          {row.pbrPct !== null ? `${row.pbrPct.toFixed(1)}%` : '—'}
+                        <div className="text-[10px] font-sans text-slate-500">PBR 위치</div>
+                        <div>
+                          <span className={getSignedBandColorClass(row.pbrPct)}>
+                            {formatSignedBandPos(row.pbrPct)}
+                          </span>
                         </div>
                       </div>
                       <div className="p-1.5 rounded bg-slate-50 dark:bg-[#11161D] border border-slate-200/70 dark:border-slate-800/80">
@@ -1444,14 +1450,14 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                           row.stockEndType === 'etf'
                             ? 'ETF 상품은 PER 데이터를 제공하지 않습니다.'
                             : row.annualSpan
-                              ? `연도기준 ${row.annualCount}개년 (${row.annualSpan}) PER 상대분위`
-                              : '연도기준 PER 상대분위'
+                              ? `연도기준 ${row.annualCount}개년 (${row.annualSpan}) PER 밴드 위치 (-100% 하단 ~ +100% 상단)`
+                              : '연도기준 PER 밴드 위치'
                         }
                       >
                         {row.perPct !== null ? (
                           <>
-                            <span className={getPctColorClass(row.perPct)}>
-                              {row.perPct.toFixed(1)}%
+                            <span className={getSignedBandColorClass(row.perPct)}>
+                              {formatSignedBandPos(row.perPct)}
                             </span>
                             {row.perMult !== null && (
                               <span className="ml-1 text-[10px] text-slate-400 dark:text-slate-500">
@@ -1469,14 +1475,14 @@ export const KrMarketScannerView: React.FC<KrMarketScannerViewProps> = ({
                           row.stockEndType === 'etf'
                             ? 'ETF 상품은 PBR 데이터를 제공하지 않습니다.'
                             : row.annualSpan
-                              ? `연도기준 ${row.annualCount}개년 (${row.annualSpan}) PBR 상대분위`
-                              : '연도기준 PBR 상대분위'
+                              ? `연도기준 ${row.annualCount}개년 (${row.annualSpan}) PBR 밴드 위치 (-100% 하단 ~ +100% 상단)`
+                              : '연도기준 PBR 밴드 위치'
                         }
                       >
                         {row.pbrPct !== null ? (
                           <>
-                            <span className={getPctColorClass(row.pbrPct)}>
-                              {row.pbrPct.toFixed(1)}%
+                            <span className={getSignedBandColorClass(row.pbrPct)}>
+                              {formatSignedBandPos(row.pbrPct)}
                             </span>
                             {row.pbrMult !== null && (
                               <span className="ml-1 text-[10px] text-slate-400 dark:text-slate-500">
